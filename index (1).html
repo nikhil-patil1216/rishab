@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FG Store WMS</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#16222e;--line:#c5ced8;--acc:#f2b705}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--ink);color:#fff;padding:12px;display:flex;justify-content:space-between;border-bottom:6px solid var(--acc)}
+nav{display:flex;overflow-x:auto;gap:6px;padding:8px}
+main{padding:8px}.box{background:var(--card);padding:12px;border-radius:6px;margin-bottom:10px;overflow-x:auto}
+input,select,button{font:inherit;padding:9px;border:1px solid var(--line);border-radius:4px;margin:3px}
+button{background:var(--acc);border:0;font-weight:600;cursor:pointer;white-space:nowrap}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:7px;text-align:left;white-space:nowrap}
+#cam{position:fixed;inset:0;background:#000d;display:none;padding:20px;z-index:9}#reader{max-width:420px;margin:auto;background:#fff}
+</style></head><body>
+<header><b>FG Store WMS</b><span id="who"></span></header>
+<nav id="nav"></nav><main id="main"></main>
+<div id="cam"><div id="reader"></div><button onclick="stopScan()">Camera band karo</button></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body></html>
