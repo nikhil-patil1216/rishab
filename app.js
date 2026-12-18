@@ -16,6 +16,7 @@ const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const mail = u => u.trim().toLowerCase() + '@fgwms.app';
 
+let PT = null, soft = false;
 let D, tab = 'Home', scanner, liveCh, liveTO, myTag, claimed = false;
 let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', scQ = '', pwQ = '';
 
@@ -61,7 +62,7 @@ async function load() {
   else if (D.me.sess && D.me.sess !== myTag) return kick();
 
   goLive();
-  show(tab);
+  if (soft) { soft = false; softPaint(); } else show(tab);
   const lp = $('livepill'); if (lp) lp.classList.remove('show');
 }
 
@@ -99,13 +100,23 @@ function onChange(t, x) {
   repaintSoon();
 }
 let repTO;
-function repaintSoon() {
-  clearTimeout(repTO);
-  repTO = setTimeout(() => {
-    const a = document.activeElement, cm = $('cam');
-    if ((a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) || (cm && cm.style.display === 'block')) { $('livepill').classList.add('show'); return; }
-    show(tab);
-  }, 150);
+function repaintSoon() { clearTimeout(repTO); repTO = setTimeout(softPaint, 60); }
+// screen ko bina form/typing bigade repaint karta hai: sirf wahi panels badalte hain jinme user kaam nahi kar raha
+function softPaint() {
+  const cm = $('cam'); if (cm && cm.style.display === 'block') return $('livepill').classList.add('show');
+  if (!D || !D.me) return;
+  const m = $('main'), act = document.activeElement, aid = act && act.id, sel = act && act.selectionStart != null ? [act.selectionStart, act.selectionEnd] : null;
+  PT = document.createElement('div'); show(tab); const nw = PT; PT = null;
+  if (m.children.length !== nw.children.length || m.querySelector('.login-wrap')) { m.innerHTML = nw.innerHTML; return; }
+  [...m.children].forEach((old, i) => {
+    const neu = nw.children[i];
+    const filling = old.querySelector('#sheet') && [...old.querySelectorAll('#sheet input')].some(x => x.value);   // entry form bhari hui
+    const typing = act && old.contains(act) && !aid;                                                             // bina id wala input (table search etc.)
+    if (filling || typing || old.querySelector('#sheet')) return;
+    if (old.innerHTML !== neu.innerHTML) old.replaceWith(neu);
+  });
+  if (aid && act !== document.activeElement) { const el = $(aid); if (el) { el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(...sel); } catch (e) {} } }
+  const lp = $('livepill'); if (lp) lp.classList.remove('show');
 }
 function cmdGo(e) {
   if (e.key !== 'Enter' || !D || !D.me) return;
@@ -127,13 +138,7 @@ function tsort(th) {
 
 function refreshSoon() {
   clearTimeout(liveTO);
-  liveTO = setTimeout(() => {
-    const a = document.activeElement, cm = $('cam');
-    if ((a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) || (cm && cm.style.display === 'block')) {
-      $('livepill').classList.add('show'); return;   // user kuch type kar raha hai, abhi refresh nahi karenge
-    }
-    load();
-  }, 1200);
+  liveTO = setTimeout(() => { soft = true; load(); }, 300);
 }
 setInterval(() => { if (D && D.me && !document.hidden) refreshSoon(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && D && D.me) refreshSoon(); });
@@ -203,7 +208,7 @@ function show(t) {
     <button class="sm" title="Password change" onclick="password()">🔑</button>
     <button class="sm" title="Logout" onclick="logout()">⏻</button>`;
   $('cmdl').innerHTML = Object.keys(ICON).filter(can).map(x => `<option value="${x}">`).join(''); $('sb').textContent = D.me.uid + ' • ' + D.me.role;
-  const m = $('main'), pend = D.stock.filter(s => !s.rack);
+  const m = PT || $('main'), pend = D.stock.filter(s => !s.rack);
 
   if (tab === 'Home') {
     const sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
