@@ -272,16 +272,16 @@ function show(t) {
   }
 
   else if (tab === 'Assign') {
-    const pickers = D.users.filter(u => u.role === 'picker');
+    const pickers = D.users.filter(u => u.role !== 'pending');
     const rows = D.picks.filter(p => p.picked < p.qty);
     m.innerHTML = panel(`Picker assign / approve (${rows.length})`,
-      table(['SO/Item', 'Qty', 'Rack', 'Status', 'Picker', 'Del'], rows.map(p => [key(p), p.qty, p.rack ? esc(p.rack) : '—', badge(state(p)),
+      table(['SO/Item', 'Qty', 'Rack', 'Status', 'Assigned to', 'Assign karo', 'Del'], rows.map(p => [key(p), p.qty, p.rack ? esc(p.rack) : '—', badge(state(p)), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
         `<select onchange="act('w_assign',{p:${p.id},p_user:this.value})"><option value="" disabled selected>${p.approved ? 'Choose picker' : 'Approve + assign'}</option>${pickers.map(u => `<option value="${u.id}" ${u.id === p.picker ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>`,
         delBtn('pick', p.id)])));
   }
 
   else if (tab === 'Picking') {
-    const rows = D.picks.filter(p => p.approved && p.picked < p.qty && (isAdmin() || p.picker === D.me.id));
+    const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id);
     m.innerHTML = panel(`Picking (${rows.length})`,
       table(['SO/Item', 'Rack', 'Pending', 'Confirm', 'Del'], rows.map(p => [key(p), p.rack ? esc(p.rack) : 'Putaway area', p.qty - p.picked,
         `<span class="ib"><input id="k${p.id}" placeholder="Rack scan">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" style="width:80px"><button class="primary sm" onclick="act('w_pick',{p:${p.id},p_rack:$('k${p.id}').value,p_qty:+$('n${p.id}').value})">✔ Submit</button></span>`,
@@ -297,7 +297,7 @@ function show(t) {
 
   else if (tab === 'Short Close') {
     const rows = D.sc.filter(s => !scQ || [s.so_no, s.item_no, s.cust, s.status, s.d].join(' ').toUpperCase().includes(scQ.trim().toUpperCase()));
-    const pickers = D.users.filter(u => u.role === 'picker');
+    const pickers = D.users.filter(u => u.role !== 'pending');
     m.innerHTML = panel('Short close entry (SO + item + customer name)', `
       <div class="ib"><input id="scso" placeholder="SO no">${cam('scso')}<input id="scit" placeholder="Item no">${cam('scit')}<input id="sccu" placeholder="Customer name"><input id="scqn" type="number" placeholder="Qty (khali = auto)"><button class="primary" onclick="scAdd()">✅ Submit</button></div>
       <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_sc_add')"></label>
