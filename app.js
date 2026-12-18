@@ -1,148 +1,496 @@
+/* ============================================================
+   NIRAX EWMS v2 — app.js
+   - Real time live data (koi bhi badlav karo, sab ko turant dikhe)
+   - Module wise permissions (jitna auth, utna hi dikhe)
+   - Stock search
+   - Delete option with approval (har jagah)
+   - Short close module (entry -> assign -> pick -> wapas putaway)
+   - Inbound: SO/Item se YA Material se (scan option)
+   - 1 user = 1 device login
+   ============================================================ */
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const mail = u => u.trim().toLowerCase() + '@fgwms.app';
-let D, tab = 'Home', scanner;
-const TABS = { Home:['store','sales','picker','packer'], Inbound:['store'], Putaway:['store'], Stock:['store'], 'Sales Order':['sales'],
-  Assign:[], Picking:['picker'], Packing:['packer'], Reports:['store','sales','picker','packer'], Users:[] };
-const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
-const can = t => t === 'Users' ? D.me.role === 'superadmin' : isAdmin() || TABS[t].includes(D.me.role);
 
+let D, tab = 'Home', scanner, liveCh, liveTO, myTag, claimed = false;
+let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', scQ = '', pwQ = '';
+
+const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', 'Short Close':'🔁', Approvals:'✅', Reports:'📊', Users:'👥' };
+const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Short Close','Approvals','Reports'];
+
+const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
+const isBoss = () => ['admin','superadmin','store'].includes(D.me.role);
+const can = t => t === 'Home' ? true : t === 'Users' ? D.me.role === 'superadmin'
+  : D.me.role === 'superadmin' || (D.me.perms || []).includes(t);
+
+/* ---------------- login / session / live ---------------- */
 async function load() {
-  const { data:{ session } } = await db.auth.getSession();
-  if (!session) return $('main').innerHTML = `<div class="panel login"><div class="bar">NIRAX EWMS: Log On</div><div class="body">
-    <h3>Extended Warehouse Management</h3><input id="u" placeholder="User ID"><input id="p" type="password" placeholder="Password" onkeydown="if(event.key==='Enter')login()">
-    <button class="primary" onclick="login()">Log On</button><p>Account nahi hai? Admin se banwao.</p></div></div>`;
+  const { data: { session } } = await db.auth.getSession();
+  if (!session) return loginScreen();
   const { data, error } = await db.rpc('w_data');
-  if (error) return alert(error.message);
+  if (error) { toast(error.message, 1); return; }
   D = data;
-  $('who').innerHTML = `${esc(D.me?.uid)} (${esc(D.me?.role)}) <button onclick="password()">Password</button><button onclick="logout()">Logout</button>`;
-  if (!D.me || D.me.role === 'pending') return $('main').innerHTML = 'Super admin se role lo.';
+  if (!D.me) return $('main').innerHTML = panel('User pending', '<p class="hint">Aapka user record nahi mila. Super admin se apna role banwao.</p>');
+  if (!D.me.role || D.me.role === 'pending') return $('main').innerHTML = panel('Approval pending', '<p class="hint">Super admin se role lo — tab tak modules nahi dikhenge.</p>');
+
+  if (!Array.isArray(D.sc) || !Array.isArray(D.dels) || !Array.isArray(D.me.perms))
+    toast('⚠ Naya database.sql Supabase mein run karo — warna naye features kaam nahi karenge', 1);
+  D.sc = Array.isArray(D.sc) ? D.sc : [];
+  D.dels = Array.isArray(D.dels) ? D.dels : [];
+  D.users = Array.isArray(D.users) ? D.users : [];
+  D.stock = Array.isArray(D.stock) ? D.stock : [];
+  D.so = Array.isArray(D.so) ? D.so : [];
+  D.picks = Array.isArray(D.picks) ? D.picks : [];
+  D.log = Array.isArray(D.log) ? D.log : [];
+  if (!Array.isArray(D.me.perms)) D.me.perms = [];
+
+  // 1 user = 1 device: apna device tag register karo (naya login purane device ko kick karta hai)
+  myTag = localStorage.getItem('ewms_dev');
+  if (!myTag) {
+    myTag = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Date.now() + Math.random().toString(36).slice(2);
+    localStorage.setItem('ewms_dev', myTag);
+  }
+  if (D.me.sess !== myTag && !claimed) { claimed = true; db.rpc('w_online', { p: myTag }).catch(() => {}); }
+  else if (D.me.sess && D.me.sess !== myTag) return kick();
+
+  goLive();
   show(tab);
+  const lp = $('livepill'); if (lp) lp.classList.remove('show');
 }
+
+async function kick() {
+  toast('Ye user ID doosre device pe login ho gaya — ek user ek device', 1);
+  try { await db.auth.signOut(); } catch (e) {}
+  setTimeout(() => location.reload(), 900);
+}
+
+function setStatus(ok){ const d=$('dot'),t=$('st'); if(d){ d.className=ok?'':'off'; t.textContent=ok?'Live • Ready':'Offline — reconnecting…'; } }
+let wasSub = false;
+function goLive() {
+  if (liveCh) return;
+  const c = db.channel('ewms-live');
+  ['users','stock','so','picks','sc','dels','log'].forEach(t =>
+    c.on('postgres_changes', { event: '*', schema: 'public', table: t }, x => onChange(t, x)));
+  c.subscribe(st => {
+    setStatus(st === 'SUBSCRIBED');
+    if (st === 'SUBSCRIBED') { if (wasSub && D) load(); wasSub = true; }   // reconnect hone par data sync
+  });
+  liveCh = c;
+}
+// doosre user ka change turant local data mein patch -> bina poora reload kiye screen update (FAST)
+function onChange(t, x) {
+  if (!D) return;
+  if (t === 'users' && x.new && x.new.id === D.me.id) {
+    if (x.new.sess && x.new.sess !== myTag) return kick();
+    if (x.new.role !== D.me.role || JSON.stringify(x.new.perms) !== JSON.stringify(D.me.perms)) return load();
+  }
+  const arr = D[t]; if (!Array.isArray(arr)) return;
+  const id = (x.new && x.new.id) || (x.old && x.old.id);
+  const i = arr.findIndex(r => r.id === id);
+  if (x.eventType === 'DELETE') { if (i > -1) arr.splice(i, 1); }
+  else if (i > -1) arr[i] = x.new; else arr.unshift(x.new);
+  repaintSoon();
+}
+let repTO;
+function repaintSoon() {
+  clearTimeout(repTO);
+  repTO = setTimeout(() => {
+    const a = document.activeElement, cm = $('cam');
+    if ((a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) || (cm && cm.style.display === 'block')) { $('livepill').classList.add('show'); return; }
+    show(tab);
+  }, 150);
+}
+function cmdGo(e) {
+  if (e.key !== 'Enter' || !D || !D.me) return;
+  const q = e.target.value.trim().toLowerCase(), t = Object.keys(ICON).filter(can).find(x => x.toLowerCase() === q) || Object.keys(ICON).filter(can).find(x => x.toLowerCase().includes(q));
+  if (t) { e.target.value = ''; show(t); } else toast('Aisa module nahi mila', 1);
+}
+function tfilter(i) {
+  const q = i.value.toUpperCase(), box = i.closest('.alv'), rows = box.querySelectorAll('tbody tr'); let n = 0;
+  rows.forEach(r => { const ok = !q || r.textContent.toUpperCase().includes(q); r.style.display = ok ? '' : 'none'; if (ok) n++; });
+  box.querySelector('.cnt').textContent = n + ' / ' + rows.length + ' rows';
+}
+function tsort(th) {
+  const tb = th.closest('table'), body = tb.tBodies[0], idx = th.cellIndex, dir = th.classList.contains('asc') ? -1 : 1;
+  tb.querySelectorAll('th').forEach(h => h.classList.remove('asc', 'desc')); th.classList.add(dir > 0 ? 'asc' : 'desc');
+  const v = r => r.cells[idx].textContent.trim(), num = x => x !== '' && !isNaN(x.replace(/,/g, ''));
+  [...body.rows].sort((p, q) => { const a = v(p), b = v(q); return (num(a) && num(b) ? a.replace(/,/g,'') - b.replace(/,/g,'') : a.localeCompare(b, undefined, { numeric: true })) * dir; })
+    .forEach((r, i) => { body.appendChild(r); r.cells[0].textContent = i + 1; });
+}
+
+function refreshSoon() {
+  clearTimeout(liveTO);
+  liveTO = setTimeout(() => {
+    const a = document.activeElement, cm = $('cam');
+    if ((a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) || (cm && cm.style.display === 'block')) {
+      $('livepill').classList.add('show'); return;   // user kuch type kar raha hai, abhi refresh nahi karenge
+    }
+    load();
+  }, 1200);
+}
+setInterval(() => { if (D && D.me && !document.hidden) refreshSoon(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && D && D.me) refreshSoon(); });
+
 async function login() {
-  const { error } = await db.auth.signInWithPassword({ email:mail($('u').value), password:$('p').value });
-  if (error) alert(error.message); else load();
+  const { error } = await db.auth.signInWithPassword({ email: mail($('u').value), password: $('p').value });
+  if (error) toast(error.message, 1); else { claimed = false; load(); }
 }
 async function logout() { await db.auth.signOut(); location.reload(); }
 async function password() {
   const p = prompt('Naya password (kam se kam 8 characters)');
   if (!p) return;
-  if (p.length < 8) return alert('Password chhota hai');
-  const { error } = await db.auth.updateUser({ password:p }); alert(error ? error.message : 'Password badal gaya');
+  if (p.length < 8) return toast('Password chhota hai — 8+ characters rakho', 1);
+  const { error } = await db.auth.updateUser({ password: p });
+  toast(error ? error.message : 'Password badal gaya', !!error);
 }
 async function act(fn, args) {
-  const { error } = await db.rpc(fn, args);
-  if (error) return alert(error.message);
-  await load(); return true;
+  const { data, error } = await db.rpc(fn, args);
+  if (error) { toast(error.message, 1); return null; }
+  await load();
+  return data ?? true;
 }
-const table = (h, r) => r.length ? `<table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${r.map(c => `<tr>${c.map(x => `<td>${x ?? ''}</td>`).join('')}</tr>`).join('')}</table>` : 'Koi entry nahi.';
-const panel = (title, html) => `<div class="panel"><div class="bar">${title}</div><div class="body">${html}</div></div>`;
-const cam = id => `<button onclick="scan('${id}')">📷</button>`;
-const key = x => esc(x.so_no + '/' + x.item_no);
+function loginScreen() {
+  D = null; tab = 'Home'; claimed = false;
+  if (liveCh) { try { liveCh.unsubscribe(); } catch (e) {} liveCh = null; }
+  $('who').innerHTML = ''; $('nav').innerHTML = '';
+  $('main').innerHTML = `<div class="login-wrap"><div class="login-card">
+    <div class="lt">NIRAX EWMS — Log On</div>
+    <div class="lh"><img src="logo.png" alt="N"><div><h1>Extended Warehouse Management</h1><p>NIRAX EWMS • Plant MD20</p></div></div>
+    <div class="lf"><label>Client<input value="100" readonly></label>
+    <label>User<input id="u" autocomplete="username"></label>
+    <label>Password<input id="p" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></label>
+    <button class="primary" style="margin:8px 0 0 90px" onclick="login()">✔ Log On</button>
+    <p class="hint">Account nahi hai? Admin se banwao.</p></div></div></div>`;
+}
+
+/* ---------------- chhote helpers ---------------- */
+const panel = (title, html) => `<section class="panel"><div class="bar">${title}</div><div class="body">${html}</div></section>`;
+const cam = id => `<button class="sm" title="Scan" onclick="scan('${id}')">📷</button>`;
+const key = x => esc(x.mat ? `${x.mat} • ${x.stkno || ''}` : `${x.so_no || ''}/${x.item_no || ''}`);
+const delBtn = (t, id) => `<button class="sm danger" title="Delete request (approval ke saath)" onclick="delReq('${t}',${id})">🗑</button>`;
+const uname = id => { const u = (D.users || []).find(x => x.id === id); return u ? esc(u.uid) : '—'; };
+const fmtT = t => t ? esc(String(t).slice(0, 16).replace('T', ' ')) : '—';
+const badge = t => {
+  const c = /reject|nahi/i.test(t) ? 'red' : /deleted|packed/i.test(t) ? 'green' : /packing|putaway/i.test(t) ? 'violet'
+    : /picking|assign|approval|pending/i.test(t) ? 'amber' : 'blue';
+  return `<span class="badge b-${c}">${esc(t)}</span>`;
+};
+const table = (h, r) => r.length
+  ? `<div class="alv"><div class="alvbar"><input class="tq" placeholder="🔍 Table mein search…" oninput="tfilter(this)"><span class="cnt">${r.length} / ${r.length} rows</span></div><div class="scroll"><table><thead><tr><th>#</th>${h.map(x => `<th onclick="tsort(this)">${x}</th>`).join('')}</tr></thead><tbody>${r.map((c, i) => `<tr><td>${i + 1}</td>${c.map(x => `<td>${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`
+  : '<p class="hint">Koi entry nahi.</p>';
+const match = (s, q) => !q || [s.so_no, s.item_no, s.mat, s.stkno, s.rack, s.d].join(' ').toUpperCase().includes(q.trim().toUpperCase());
 const state = p => !p.approved ? 'Admin approval pending' : p.picked < p.qty ? (p.picker ? 'Picking pending' : 'Assign pending') : p.packed < p.picked ? 'Packing pending' : 'Packed';
 function soStatus(o) {
   const ps = D.picks.filter(p => p.so_id === o.id), got = ps.reduce((a, p) => a + p.qty, 0);
   const s = [...new Set(ps.map(state))].join(', ');
   return !got ? 'Stock nahi' : got < o.need ? `${s} (${o.need - got} short)` : s;
 }
+const scState = s => ({ assign: 'Assign pending', picking: 'Picking', picked: 'Putaway pending', done: 'Done' }[s] || s);
 
+/* ---------------- screens ---------------- */
 function show(t) {
   tab = can(t) ? t : 'Home';
-  $('nav').innerHTML = Object.keys(TABS).filter(can).map(x => `<button class="${x === tab ? 'on' : ''}" onclick="show('${x}')">${x}</button>`).join('');
+  $('nav').innerHTML = Object.keys(ICON).filter(can).map(x =>
+    `<button class="${x === tab ? 'on' : ''}" onclick="show('${x}')">${ICON[x]}<span>${x}</span></button>`).join('');
+  $('who').innerHTML = `<span class="uchip">👤 ${esc(D.me.uid)} <b>${esc(D.me.role)}</b></span>
+    <button class="sm" title="Password change" onclick="password()">🔑</button>
+    <button class="sm" title="Logout" onclick="logout()">⏻</button>`;
+  $('cmdl').innerHTML = Object.keys(ICON).filter(can).map(x => `<option value="${x}">`).join(''); $('sb').textContent = D.me.uid + ' • ' + D.me.role;
   const m = $('main'), pend = D.stock.filter(s => !s.rack);
+
   if (tab === 'Home') {
     const sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
-    m.innerHTML = `<div class="tiles">${[['Total stock', sum(D.stock, s => s.bal)], ['Putaway pending', pend.length], ['SO lines', D.so.length],
-      ['Picking pending', D.picks.filter(p => p.picked < p.qty).length], ['Packing pending', D.picks.filter(p => p.packed < p.picked).length]]
-      .map(([n, v]) => `<div class="tile">${n}<b>${v}</b></div>`).join('')}</div>`;
-  } else if (tab === 'Inbound' || tab === 'Stock') {
-    const stock = tab === 'Stock';
-    m.innerHTML = panel(stock ? 'Stock add karo (rack ke saath)' : 'Goods receipt (date auto)', `<table id="sheet"><tr><th>SO no</th><th>Item no</th><th>Qty</th>${stock ? '<th>Rack</th>' : ''}</tr></table>
-      <button onclick="addRow()">+ Row</button><button class="primary" onclick="saveSheet()">Save</button>
-      ${stock ? '<p>Excel: <input type="file" accept=".xlsx,.xls,.csv" onchange="excel(this,\'w_receive\')"><button onclick="save([[\'SO\',\'Item\',\'Qty\',\'Rack\']],\'stock_format\')">Format</button></p>' : ''}`)
-      + (stock ? panel('Stock', table(['SO/Item','Received','Balance','Rack','Date'], D.stock.map(s => [key(s), s.qty, s.bal, esc(s.rack || 'Putaway pending'), s.d]))) : '');
+    const tiles = [
+      ['Total stock', sum(D.stock, s => s.bal), '🗃️', 'Stock', 'blue'],
+      ['Putaway pending', pend.length, '📥', 'Putaway', 'violet'],
+      ['SO lines', D.so.length, '🧾', 'Sales Order', 'teal'],
+      ['Picking pending', D.picks.filter(p => p.picked < p.qty).length, '🛒', 'Picking', 'amber'],
+      ['Packing pending', D.picks.filter(p => p.packed < p.picked).length, '📦', 'Packing', 'orange'],
+      ['Short close', D.sc.filter(s => s.status !== 'done').length, '🔁', 'Short Close', 'pink'],
+      ['Approvals', D.dels.filter(d => d.status === 'pending').length, '✅', 'Approvals', 'red']
+    ].filter(x => can(x[3]));
+    m.innerHTML = `<div class="tiles">${tiles.map(([n, v, i, t, c]) =>
+      `<button class="tile t-${c}" onclick="show('${t}')"><span class="ti">${i}</span><span class="tn">${n}</span><b>${v}</b></button>`).join('')}</div>`;
+  }
+
+  else if (tab === 'Inbound' || tab === 'Stock') {
+    const stock = tab === 'Stock', mode = stock ? stMode : ibMode;
+    const head = mode === 'so' ? '<th>SO no</th><th>Item no</th>' : '<th>Material description</th><th>Stock no</th>';
+    let list = '';
+    if (stock) {
+      const rows = D.stock.filter(s => match(s, stockQ));
+      list = panel(`Stock (${rows.length})`, `
+        <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
+        ${table(['Item', 'Received', 'Balance', 'Rack', 'Date', 'Del'],
+          rows.map(s => [key(s), s.qty, s.bal, s.rack ? esc(s.rack) : badge('Putaway pending'), s.d, delBtn('stock', s.id)]))}`);
+    }
+    m.innerHTML = panel(stock ? 'Stock add karo (rack ke saath)' : 'Goods receipt (date auto)', `
+      <div class="modes">
+        <label class="mode"><input type="radio" name="mode" ${mode === 'so' ? 'checked' : ''} onchange="setMode('${stock ? 'st' : 'ib'}','so')">🧾 SO / Item se inbound</label>
+        <label class="mode"><input type="radio" name="mode" ${mode === 'mat' ? 'checked' : ''} onchange="setMode('${stock ? 'st' : 'ib'}','mat')">📦 Material se inbound</label>
+      </div>
+      <div class="scroll"><table id="sheet"><tr>${head}<th>Qty</th>${stock ? '<th>Rack</th>' : ''}</tr></table></div>
+      <div class="btns"><button onclick="addRow()">➕ Row</button><button class="primary" onclick="saveSheet()">💾 Save</button></div>
+      ${stock ? `<div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_receive')"></label>
+        <button onclick="fmtInbound()">⬇ Format</button></div>
+        <p class="hint">Excel format — SO sheet: SO, Item, Qty, Rack (rack optional) | Material sheet: Material description, Stock no, Qty, Rack.</p>` : ''}`)
+      + list;
     addRow();
-  } else if (tab === 'Putaway') {
-    m.innerHTML = panel('Putaway', table(['SO/Item','Qty','Date','Rack'], pend.map(s => [key(s), s.bal, s.d,
-      `<input id="r${s.id}" placeholder="Rack">${cam('r' + s.id)}<button onclick="act('w_putaway',{p:${s.id},p_rack:$('r${s.id}').value})">Putaway</button>`])));
-  } else if (tab === 'Sales Order') {
-    m.innerHTML = panel('SO upload', `<input type="file" accept=".xlsx,.xls,.csv" onchange="excel(this,'w_upload')"><p><input id="so" placeholder="SO no"><input id="it" placeholder="Item no"><input id="q" type="number" placeholder="Virtual qty">
-      <button class="primary" onclick="act('w_upload',{p:[{so:$('so').value,item:$('it').value,qty:+$('q').value}]})">Save</button></p>`)
-      + panel('Order status', `<input placeholder="SO search" oninput="find(this.value)">` + table(['SO/Item','Virtual qty','Status','Date'], D.so.map(o => [key(o), o.need, soStatus(o), o.d])));
-  } else if (tab === 'Assign') {
+  }
+
+  else if (tab === 'Putaway') {
+    const rows = D.stock.filter(s => !s.rack && match(s, pwQ));
+    m.innerHTML = panel(`Putaway (${rows.length})`, `
+      <input id="spsq" class="search" placeholder="🔍 Search — SO / item / material / stock no" value="${esc(pwQ)}" oninput="setQ(this,'pw')">
+      ${table(['Item', 'Qty', 'Date', 'Rack', 'Del'], rows.map(s => [key(s), s.bal, s.d,
+        `<span class="ib"><input id="r${s.id}" placeholder="Rack">${cam('r' + s.id)}<button class="primary sm" onclick="act('w_putaway',{p:${s.id},p_rack:$('r${s.id}').value})">📥 Putaway</button></span>`,
+        delBtn('stock', s.id)]))}`);
+  }
+
+  else if (tab === 'Sales Order') {
+    const rows = D.so.filter(o => !soQ || [o.so_no, o.item_no, o.d].join(' ').toUpperCase().includes(soQ.trim().toUpperCase()));
+    m.innerHTML = panel('SO upload / entry', `
+      <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_upload')"></label>
+        <button onclick="save({Data:[['SO','Item','Virtual qty'],['SO001','ITEM-01','10']]},'so_format')">⬇ Format</button></div>
+      <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
+      + panel(`Order status (${rows.length})`, `
+        <input id="sosq" class="search" placeholder="🔍 Search SO / item" value="${esc(soQ)}" oninput="setQ(this,'so')">
+        ${table(['SO/Item', 'Virtual qty', 'Status', 'Date', 'Del'],
+          rows.map(o => [key(o), o.need, badge(soStatus(o)), o.d, delBtn('so', o.id)]))}`);
+  }
+
+  else if (tab === 'Assign') {
     const pickers = D.users.filter(u => u.role === 'picker');
-    m.innerHTML = panel('Picker assign / approve', table(['SO/Item','Qty','Rack','Status','Picker'], D.picks.filter(p => p.picked < p.qty).map(p => [key(p), p.qty - p.picked, esc(p.rack || 'Putaway mein'), state(p),
-      `<select onchange="act('w_assign',{p:${p.id},p_user:this.value})"><option value="" disabled selected>${p.approved ? 'Choose' : 'Approve + assign'}</option>${pickers.map(u => `<option value="${u.id}" ${u.id === p.picker ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>`])));
-  } else if (tab === 'Picking') {
-    m.innerHTML = panel('Picking', table(['SO/Item','Rack','Pending','Confirm'], D.picks.filter(p => p.approved && p.picked < p.qty && (isAdmin() || p.picker === D.me.id)).map(p => [key(p), esc(p.rack || 'Putaway area'), p.qty - p.picked,
-      `<input id="k${p.id}" placeholder="Rack scan">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Pick qty" style="width:90px"><button onclick="act('w_pick',{p:${p.id},p_rack:$('k${p.id}').value,p_qty:+$('n${p.id}').value})">Submit</button>`])));
-  } else if (tab === 'Packing') {
-    m.innerHTML = panel('Packing', table(['SO/Item','Qty',''], D.picks.filter(p => p.packed < p.picked).map(p => [key(p), p.picked - p.packed, `<button onclick="act('w_pack',{p:${p.id}})">Packed</button>`])));
-  } else if (tab === 'Reports') {
-    m.innerHTML = panel('Date wise report', `From <input id="f" type="date" onchange="report()"> To <input id="to" type="date" onchange="report()">
-      <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>PICKED</option><option>PACKED</option><option>SO STATUS</option></select>
-      <button class="primary" onclick="save(rep,'report')">Excel download</button><div id="out"></div>`);
+    const rows = D.picks.filter(p => p.picked < p.qty);
+    m.innerHTML = panel(`Picker assign / approve (${rows.length})`,
+      table(['SO/Item', 'Qty', 'Rack', 'Status', 'Picker', 'Del'], rows.map(p => [key(p), p.qty, p.rack ? esc(p.rack) : '—', badge(state(p)),
+        `<select onchange="act('w_assign',{p:${p.id},p_user:this.value})"><option value="" disabled selected>${p.approved ? 'Choose picker' : 'Approve + assign'}</option>${pickers.map(u => `<option value="${u.id}" ${u.id === p.picker ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>`,
+        delBtn('pick', p.id)])));
+  }
+
+  else if (tab === 'Picking') {
+    const rows = D.picks.filter(p => p.approved && p.picked < p.qty && (isAdmin() || p.picker === D.me.id));
+    m.innerHTML = panel(`Picking (${rows.length})`,
+      table(['SO/Item', 'Rack', 'Pending', 'Confirm', 'Del'], rows.map(p => [key(p), p.rack ? esc(p.rack) : 'Putaway area', p.qty - p.picked,
+        `<span class="ib"><input id="k${p.id}" placeholder="Rack scan">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" style="width:80px"><button class="primary sm" onclick="act('w_pick',{p:${p.id},p_rack:$('k${p.id}').value,p_qty:+$('n${p.id}').value})">✔ Submit</button></span>`,
+        delBtn('pick', p.id)])));
+  }
+
+  else if (tab === 'Packing') {
+    const rows = D.picks.filter(p => p.packed < p.picked);
+    m.innerHTML = panel(`Packing (${rows.length})`,
+      table(['SO/Item', 'Qty', 'Packed', 'Del'], rows.map(p => [key(p), p.picked - p.packed,
+        `<button class="primary sm" onclick="act('w_pack',{p:${p.id}})">📦 Packed</button>`, delBtn('pick', p.id)])));
+  }
+
+  else if (tab === 'Short Close') {
+    const rows = D.sc.filter(s => !scQ || [s.so_no, s.item_no, s.cust, s.status, s.d].join(' ').toUpperCase().includes(scQ.trim().toUpperCase()));
+    const pickers = D.users.filter(u => u.role === 'picker');
+    m.innerHTML = panel('Short close entry (SO + item + customer name)', `
+      <div class="ib"><input id="scso" placeholder="SO no">${cam('scso')}<input id="scit" placeholder="Item no">${cam('scit')}<input id="sccu" placeholder="Customer name"><input id="scqn" type="number" placeholder="Qty (khali = auto)"><button class="primary" onclick="scAdd()">✅ Submit</button></div>
+      <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_sc_add')"></label>
+        <button onclick="save({Data:[['SO','Item','Customer name','Qty (optional)'],['SO001','ITEM-01','ABC Traders','']]},'shortclose_format')">⬇ Format</button></div>
+      <p class="hint">Submit ke baad entry <b>auto picking assign ke liye ready</b> ho jaati hai → picker assign karo → pick (rack scan) → wapas putaway (rack scan) → item stock mein wapas aa jaata hai. Qty khali chhodo to SO ka pending qty auto le leta hai.</p>`)
+      + panel(`Short close record (${rows.length})`, `
+        <input id="scsq" class="search" placeholder="🔍 Search SO / item / customer" value="${esc(scQ)}" oninput="setQ(this,'sc')">
+        ${table(['SO/Item', 'Customer', 'Qty', 'Status', 'Picker', 'Pick rack', 'Put rack', 'Date', 'Action', 'Del'],
+          rows.map(s => {
+            let a = '';
+            if (s.status === 'assign' && isBoss())
+              a = `<select onchange="act('w_sc_assign',{p:${s.id},p_user:this.value})"><option value="" disabled selected>Assign picker</option>${pickers.map(u => `<option value="${u.id}">${esc(u.uid)}</option>`).join('')}</select>`;
+            else if (s.status === 'picking' && (isBoss() || s.picker === D.me.id))
+              a = `<span class="ib"><input id="pk${s.id}" placeholder="Rack scan">${cam('pk' + s.id)}<input id="qn${s.id}" type="number" value="${s.qty}" style="width:80px"><button class="primary sm" onclick="scPick(${s.id})">🛒 Pick</button></span>`;
+            else if (s.status === 'picked' && isBoss())
+              a = `<span class="ib"><input id="pu${s.id}" placeholder="Rack scan">${cam('pu' + s.id)}<button class="primary sm" onclick="act('w_sc_put',{p:${s.id},p_rack:$('pu${s.id}').value})">📥 Putaway</button></span>`;
+            return [key(s), esc(s.cust || '—'), s.qty, badge(scState(s.status)), s.picker ? uname(s.picker) : '—',
+              s.rack ? esc(s.rack) : '—', s.put_rack ? esc(s.put_rack) : '—', s.d, a || '—', delBtn('sc', s.id)];
+          }))}`);
+  }
+
+  else if (tab === 'Approvals') {
+    const pend = D.dels.filter(d => d.status === 'pending'), done = D.dels.filter(d => d.status !== 'pending');
+    m.innerHTML = panel(`Delete approvals (${pend.length})`, pend.length
+      ? table(['Entry', 'Note', 'Requested by', 'Date', 'Action'], pend.map(d => [esc(d.info), esc(d.note || '—'), esc(d.by_uid), fmtT(d.at),
+        `<span class="ib"><button class="primary sm" onclick="act('w_del_act',{p:${d.id},p_ok:true})">✅ Approve</button><button class="danger sm" onclick="act('w_del_act',{p:${d.id},p_ok:false})">❌ Reject</button></span>`]))
+      : '<p class="hint">Koi pending delete request nahi. Koi bhi user 🗑 button se delete request bhej sakta hai — approve hone ke baad hi delete hoga.</p>')
+      + panel(`Approval history (${done.length})`,
+        table(['Entry', 'Note', 'By', 'Status', 'Date'],
+          done.map(d => [esc(d.info), esc(d.note || '—'), esc(d.by_uid), badge(d.status === 'done' ? 'Deleted' : 'Rejected'), fmtT(d.act_at || d.at)])));
+  }
+
+  else if (tab === 'Reports') {
+    m.innerHTML = panel('Date wise report', `
+      <div class="ib">From <input id="f" type="date" onchange="report()"> To <input id="to" type="date" onchange="report()">
+        <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>SHORTCLOSE</option><option>SC ASSIGN</option><option>SC PICK</option><option>SC PUTAWAY</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
+        <button class="primary" onclick="save({Data:rep},'report')">📊 Excel download</button></div>
+      <div id="out"></div>`);
     report();
-  } else if (tab === 'Users') {
-    m.innerHTML = panel('Naya user', `<input id="nu" placeholder="User ID"><input id="np" type="password" placeholder="Password (8+)"><select id="nr">${roles()}</select><button class="primary" onclick="newUser()">Banao</button>`)
-      + panel('Users', table(['User','Role'], D.users.map(u => [esc(u.uid), u.role === 'superadmin' ? u.role : `<select onchange="act('w_role',{p:'${u.id}',p_role:this.value})">${roles(u.role)}</select>`])));
+  }
+
+  else if (tab === 'Users') {
+    m.innerHTML = panel('Naya user', `
+      <div class="ib"><input id="nu" placeholder="User ID"><input id="np" type="password" placeholder="Password (8+)"><select id="nr">${roles()}</select><button class="primary" onclick="newUser()">➕ Banao</button></div>
+      <p class="hint">Role change karne par us role ki default permissions set ho jaati hain — fir neeche checkbox se user ko jitna chaho do.</p>`)
+      + panel('Users & module permissions', D.users.map(userRow).join(''));
   }
 }
-const roles = sel => ['store','sales','picker','packer','admin','pending'].map(r => `<option ${r === sel ? 'selected' : ''}>${r}</option>`).join('');
-const find = v => document.querySelectorAll('.panel:last-child tr').forEach((r, i) => r.hidden = i > 0 && !r.cells[0].textContent.includes(v.trim().toUpperCase()));
-let rep = [], n = 0;
-function report() {
-  const f = $('f').value, t = $('to').value, ty = $('ty').value, inDate = x => (!f || x.d >= f) && (!t || x.d <= t);
-  rep = ty === 'SO STATUS' ? [['Date','SO','Item','Virtual qty','Status'], ...D.so.filter(inDate).map(o => [o.d, o.so_no, o.item_no, o.need, soStatus(o)])]
-    : [['Date','Time','Action','SO','Item','Qty','Rack','User'], ...D.log.filter(x => inDate(x) && (ty === 'All' || x.action === ty)).map(x => [x.d, new Date(x.at).toLocaleTimeString('en-IN'), x.action, x.so_no, x.item_no, x.qty, x.rack, x.uid])];
-  $('out').innerHTML = table(rep[0], rep.slice(1).map(r => r.map(esc)));
+
+/* ---------------- form actions ---------------- */
+const roles = sel => ['store', 'sales', 'picker', 'packer', 'admin', 'pending'].map(r => `<option ${r === sel ? 'selected' : ''}>${r}</option>`).join('');
+function userRow(u) {
+  const sa = u.role === 'superadmin', ps = u.perms || [];
+  return `<div class="urow"><div class="uhead"><b>${esc(u.uid)}</b>${sa ? badge('superadmin') : `<select onchange="act('w_role',{p:'${u.id}',p_role:this.value})">${roles(u.role)}</select>`}</div>
+    <div class="chips">${sa ? '<span class="chip on">🔓 Full access</span>' : PERMS.map(t =>
+      `<label class="chip ${ps.includes(t) ? 'on' : ''}"><input type="checkbox" ${ps.includes(t) ? 'checked' : ''} onchange="setPerm('${u.id}','${t}',this)">${ICON[t]} ${t}</label>`).join('')}</div></div>`;
 }
-function addRow() {
-  const i = ++n, r = $('sheet').insertRow();
-  r.innerHTML = `<td><input id="s${i}">${cam('s' + i)}</td><td><input id="i${i}"></td><td><input id="c${i}" type="number" style="width:80px"></td>${tab === 'Stock' ? `<td><input id="x${i}">${cam('x' + i)}</td>` : ''}`;
-  r.dataset.n = i;
-}
-async function saveSheet() {
-  const p = [...$('sheet').rows].slice(1).map(r => r.dataset.n).filter(i => $('s' + i).value).map(i => ({ so:$('s' + i).value, item:$('i' + i).value, qty:+$('c' + i).value, rack:$('x' + i)?.value || '' }));
-  if (p.length && await act('w_receive', { p })) alert(p.length + ' entry save ho gayi');
-}
-async function excel(input, fn) {
-  const wb = XLSX.read(await input.files[0].arrayBuffer());
-  const p = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval:'', raw:false }).map(row => {
-    const get = re => { const k = Object.keys(row).find(k => re.test(k.replace(/\s+/g, ' ').trim())); return k ? String(row[k]).trim() : ''; };
-    return { so:get(/^(sales ?ord|so\b)/i), item:get(/^item/i), rack:get(/^rack/i), qty:Math.round(+get(fn === 'w_upload' ? /^virtual/i : /^qty/i).replace(/,/g, '')) };
-  }).filter(r => r.so);
-  if (!p.length) return alert('SO column nahi mila. Headings pehli row mein rakho.');
-  if (await act(fn, { p })) alert(p.length + ' lines process ho gayi (duplicate SO/item skip hote hain)');
-}
-function save(rows, name) {
-  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Data'); XLSX.writeFile(wb, name + '.xlsx');
+function setPerm(id, t, el) {
+  const u = D.users.find(x => x.id === id); if (!u) return;
+  const s = new Set(u.perms || []);
+  el.checked ? s.add(t) : s.delete(t);
+  act('w_perms', { p: id, p_perms: [...s] }).then(ok => { if (ok !== null) toast(`${u.uid} — permissions save ho gayi`); });
 }
 async function newUser() {
   const id = $('nu').value, pw = $('np').value, role = $('nr').value;
-  if (!/^[a-z0-9._-]+$/i.test(id) || pw.length < 8) return alert('User ID bina space, password 8+ characters');
-  const tmp = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth:{ persistSession:false, autoRefreshToken:false, storageKey:'tmp' } });
-  const { data, error } = await tmp.auth.signUp({ email:mail(id), password:pw });
-  if (error) return alert(error.message);
-  if (await act('w_role', { p:data.user.id, p_role:role })) alert('User ban gaya');
+  if (!/^[a-z0-9._-]+$/i.test(id) || pw.length < 8) return toast('User ID bina space, password 8+ characters', 1);
+  const tmp = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: 'tmp' } });
+  const { data, error } = await tmp.auth.signUp({ email: mail(id), password: pw });
+  if (error) return toast(error.message, 1);
+  if (await act('w_role', { p: data.user.id, p_role: role }) !== null) toast('User ban gaya — permissions set kar dena');
 }
+
+/* ---------------- inbound / stock entry ---------------- */
+function setMode(w, v) { if (w === 'st') stMode = v; else ibMode = v; show(tab); }
+let n = 0;
+function addRow() {
+  const i = ++n, r = $('sheet').insertRow(); r.dataset.n = i;
+  const rack = tab === 'Stock' ? `<td><input id="x${i}" placeholder="Rack">${cam('x' + i)}</td>` : '';
+  r.innerHTML = (tab === 'Stock' ? stMode : ibMode) === 'so'
+    ? `<td><input id="s${i}" placeholder="SO no">${cam('s' + i)}</td><td><input id="i${i}" placeholder="Item no"></td><td><input id="c${i}" type="number" placeholder="Qty"></td>${rack}`
+    : `<td><input id="m${i}" placeholder="Material description">${cam('m' + i)}</td><td><input id="t${i}" placeholder="Stock no">${cam('t' + i)}</td><td><input id="n${i}" type="number" placeholder="Qty"></td>${rack}`;
+}
+async function saveSheet() {
+  const mode = tab === 'Stock' ? stMode : ibMode;
+  const p = [...$('sheet').rows].slice(1).map(r => +r.dataset.n)
+    .filter(i => mode === 'so' ? $('s' + i).value.trim() : $('m' + i).value.trim())
+    .map(i => mode === 'so'
+      ? { so: $('s' + i).value.trim(), item: $('i' + i).value.trim(), qty: +$('c' + i).value, rack: ($('x' + i) || {}).value || '' }
+      : { mat: $('m' + i).value.trim(), stkno: $('t' + i).value.trim(), qty: +$('n' + i).value, rack: ($('x' + i) || {}).value || '' });
+  if (!p.length) return toast('Kam se kam ek poora row bharo', 1);
+  const c = await act('w_receive', { p });
+  if (c !== null) c > 0 ? toast(c + ' entry save ho gayi') : toast('Kuch save nahi hua — qty 0 se zyada rakho', 1);
+}
+async function soAdd() {
+  if (!$('so').value.trim() || !$('it').value.trim()) return toast('SO no aur Item no likho', 1);
+  const c = await act('w_upload', { p: [{ so: $('so').value.trim(), item: $('it').value.trim(), qty: +$('q').value || 0 }] });
+  if (c !== null) c > 0 ? toast(c + ' SO line save ho gayi') : toast('Save nahi hua — qty ya duplicate check karo', 1);
+}
+
+/* ---------------- short close ---------------- */
+async function scAdd() {
+  if (!$('scso').value.trim() || !$('scit').value.trim()) return toast('SO no aur Item no likho', 1);
+  const c = await act('w_sc_add', { p: [{ so: $('scso').value.trim(), item: $('scit').value.trim(), cust: $('sccu').value.trim(), qty: +$('scqn').value || 0 }] });
+  if (c !== null) toast('Short close entry ready — picking assign karo');
+}
+async function scPick(id) {
+  const c = await act('w_sc_pick', { p: id, p_rack: $('pk' + id).value, p_qty: +$('qn' + id).value });
+  if (c !== null) toast('Short close pick ho gaya — ab putaway karo');
+}
+
+/* ---------------- delete request (approval ke saath) ---------------- */
+async function delReq(t, id) {
+  const note = prompt('Delete request — reason likho:');
+  if (note === null) return;
+  if (await act('w_del_req', { p: { tab: t, id, note } }) !== null) toast('Delete request bheji — admin approval ke baad delete hoga');
+}
+
+/* ---------------- search (re-render + cursor wapas) ---------------- */
+function setQ(el, which) {
+  const v = el.value;
+  if (which === 'stock') stockQ = v; else if (which === 'so') soQ = v; else if (which === 'sc') scQ = v; else pwQ = v;
+  show(tab);
+  const e = $(el.id);
+  if (e) { e.focus(); try { e.setSelectionRange(v.length, v.length); } catch (err) {} }
+}
+
+/* ---------------- reports ---------------- */
+let rep = [];
+function report() {
+  if (!$('f')) return;
+  const f = $('f').value, t = $('to').value, ty = $('ty').value;
+  const inDate = x => (!f || x.d >= f) && (!t || x.d <= t);
+  rep = ty === 'SO STATUS'
+    ? [['Date', 'SO', 'Item', 'Virtual qty', 'Status'], ...D.so.filter(inDate).map(o => [o.d, o.so_no, o.item_no, o.need, soStatus(o)])]
+    : [['Date', 'Time', 'Action', 'SO', 'Item', 'Qty', 'Rack', 'User'],
+       ...D.log.filter(x => inDate(x) && (ty === 'All' || x.action === ty))
+         .map(x => [x.d, x.at ? new Date(x.at).toLocaleTimeString('en-IN') : '', x.action, x.so_no, x.item_no, x.qty, x.rack, x.uid])];
+  $('out').innerHTML = table(rep[0], rep.slice(1).map(r => r.map(esc)));
+}
+
+/* ---------------- excel upload / download ---------------- */
+async function excel(input, fn) {
+  const wb = XLSX.read(await input.files[0].arrayBuffer());
+  const p = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false }).map(row => {
+    const get = re => { const k = Object.keys(row).find(k => re.test(k.replace(/\s+/g, ' ').trim())); return k ? String(row[k]).trim() : ''; };
+    return {
+      so: get(/^(sales ?ord|so\b)/i), item: get(/^item/i),
+      mat: get(/^material|^mat\b|^desc/i), stkno: get(/^stock ?no|^stk\b|^batch|^serial/i),
+      cust: get(/^cust|^party|^client/i),
+      qty: Math.round(+get(fn === 'w_upload' ? /^virtual|^qty/i : /^qty/i).replace(/,/g, '')) || 0,
+      rack: get(/^rack|^bin/i)
+    };
+  });
+  let rows;
+  if (fn === 'w_upload') rows = p.filter(r => r.so).map(r => ({ so: r.so, item: r.item, qty: r.qty }));
+  else if (fn === 'w_sc_add') rows = p.filter(r => r.so && r.item).map(r => ({ so: r.so, item: r.item, cust: r.cust, qty: r.qty }));
+  else rows = p.map(r => r.mat ? { mat: r.mat, stkno: r.stkno, qty: r.qty, rack: r.rack } : { so: r.so, item: r.item, qty: r.qty, rack: r.rack }).filter(r => r.mat || r.so);
+  if (!rows.length) return toast('Column nahi mila — Format file download karke usi format mein bharo', 1);
+  const c = await act(fn, { p: rows });
+  if (c !== null) c > 0 ? toast(c + ' lines process ho gayi') : toast('Koi line process nahi hui (duplicate / qty check karo)', 1);
+  input.value = '';
+}
+function save(sheets, name) {
+  const wb = XLSX.utils.book_new();
+  Object.entries(sheets).forEach(([sn, rows]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), sn));
+  XLSX.writeFile(wb, name + '.xlsx');
+}
+function fmtInbound() {
+  save({
+    'SO-Item': [['SO', 'Item', 'Qty', 'Rack (optional)'], ['SO001', 'ITEM-01', '10', 'A-01']],
+    'Material': [['Material description', 'Stock no', 'Qty', 'Rack (optional)'], ['Hex bolt M6 x 20mm', 'STK-001', '10', 'A-02']]
+  }, 'inbound_format');
+}
+
+/* ---------------- camera scan ---------------- */
 async function scan(id) {
   $('cam').style.display = 'block'; scanner = new Html5Qrcode('reader');
   try {
-    await scanner.start({ facingMode:'environment' }, { fps:10, qrbox:250 }, async text => {
+    await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 250 }, async text => {
       if (!scanner) return;
       await stopScan();
-      // label: SO/ITEM ya SO|ITEM|QTY
-      const [a, b, c] = text.split(/[\/|]/);
+      const parts = String(text).split(/[\/|]/), a = parts[0] ?? text, b = parts[1], c = parts[2], i = id.slice(1);
+      if (id[0] === 's' && /^\d+$/.test(i)) { if (b) $('i' + i).value = b; if (c) $('c' + i).value = c; }      // SO/Item/Qty
+      else if (id[0] === 'm' && /^\d+$/.test(i)) { if (b) $('t' + i).value = b; if (c) $('n' + i).value = c; } // Material/StockNo/Qty
+      else if (id === 'scso' && b) $('scit').value = b;                                                       // SO/Item
       $(id).value = a;
-      if (id[0] === 's') { const i = id.slice(1); if (b) $('i' + i).value = b; if (c) $('c' + i).value = c; }
     });
-  } catch (e) { alert('Camera nahi khula: ' + e); stopScan(); }
+  } catch (e) { toast('Camera nahi khula: ' + e, 1); stopScan(); }
 }
 async function stopScan() {
   $('cam').style.display = 'none'; const s = scanner; scanner = null;
   if (s) try { await s.stop(); s.clear(); } catch (e) {}
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+
+/* ---------------- toast ---------------- */
+function toast(msg, bad) {
+  const w = $('toasts'); if (!w) return alert(msg);
+  const t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.textContent = msg;
+  w.appendChild(t);
+  setTimeout(() => { t.style.opacity = '0'; t.style.transform = 'translateY(8px)'; }, 3200);
+  setTimeout(() => t.remove(), 3600);
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 load();

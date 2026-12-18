@@ -1,24 +1,104 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NIRAX EWMS</title><link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#2f66a8">
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIRAX EWMS</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#2f5f9e">
 <style>
-*{box-sizing:border-box}body{margin:0;font:14px Arial,sans-serif;background:#e8eef5;color:#16222e;min-height:100vh}
-header,nav,.bar{background:linear-gradient(#fbfdff,#dbe6f2);border-bottom:1px solid #9fb3c8;padding:8px 10px}
-header{display:flex;justify-content:space-between;align-items:center;gap:8px}nav{display:flex;gap:4px;overflow-x:auto}
-nav button{background:none;border:0;border-bottom:3px solid transparent;color:#16222e}nav button.on{background:#fbeab0;border-color:#2f66a8}
-main{padding:10px}.panel{background:#fff;border:1px solid #9fb3c8;margin-bottom:10px;overflow-x:auto}.panel>.bar{font-weight:700}.body{padding:10px}
-input,select,button{font:inherit;padding:8px;border:1px solid #9fb3c8;border-radius:3px;margin:2px;background:#fff}
-button{background:linear-gradient(#f8fbff,#d7e4f2);font-weight:700;cursor:pointer;white-space:nowrap}
-.primary{background:linear-gradient(#6fa3dc,#2f66a8);color:#fff}
-table{width:100%;border-collapse:collapse}th,td{border:1px solid #d3dde8;padding:7px;text-align:left;white-space:nowrap}th{background:#dbe6f2}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-bottom:10px}
-.tile{background:#fff;border:1px solid #9fb3c8;border-left:5px solid #0a6ed1;padding:12px}.tile b{display:block;font-size:30px;color:#0a6ed1;margin-top:12px}
-.login{max-width:440px;margin:8vh auto;border:2px solid #2f66a8;box-shadow:0 10px 30px #0004}.login>.bar{background:linear-gradient(#5b90cc,#2f66a8);color:#fff}
-.login input{width:100%;background:#fff3a8;margin:6px 0}
-#cam{position:fixed;inset:0;background:#000d;display:none;padding:20px;z-index:9;text-align:center}#reader{max-width:420px;margin:auto;background:#fff}
-</style></head><body>
-<header><b>NIRAX EWMS • MD20</b><span id="who"></span></header><nav id="nav"></nav><main id="main"></main>
-<div id="cam"><div id="reader"></div><button onclick="stopScan()">Camera band karo</button></div>
+:root{--pri:#2f6db5;--dark:#1f4e8c;--bg:#eaf0f8;--card:#fff;--line:#c9d6e6;--txt:#1b2a3d;--mut:#5b6b80;--red:#c62828;--green:#188038}
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.4 Arial,"Segoe UI",system-ui,sans-serif;background:linear-gradient(#f4f7fb,var(--bg));color:var(--txt);min-height:100vh;padding-bottom:30px}
+header{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:12px;height:46px;padding:0 12px;background:linear-gradient(#3f78bd,#2d5f9f);color:#fff;border-bottom:1px solid #1f4e8c}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;white-space:nowrap}
+.logo{width:30px;height:30px;border-radius:6px;background:#fff;object-fit:contain;padding:2px}
+.brand small{display:block;font-weight:400;font-size:9.5px;opacity:.85;letter-spacing:1px}
+.cmd{flex:1;max-width:340px}
+#cmd{width:100%;margin:0;padding:5px 9px;border-radius:4px;border:1px solid #7ea3d1;background:#fff}
+#who{margin-left:auto;display:flex;align-items:center;gap:6px}
+.uchip{background:#ffffff22;border:1px solid #ffffff55;padding:3px 10px;border-radius:4px;font-size:12px;display:flex;gap:6px;align-items:center}
+.uchip b{background:#fff;color:var(--dark);border-radius:3px;padding:0 6px;font-size:10px;text-transform:uppercase}
+nav{position:sticky;top:46px;z-index:5;display:flex;gap:0;padding:0 8px;overflow-x:auto;background:#dfe9f6;border-bottom:1px solid var(--line)}
+nav button{flex:0 0 auto;display:flex;align-items:center;gap:6px;border:0;border-bottom:3px solid transparent;background:none;color:var(--txt);border-radius:0;padding:9px 13px;font:inherit;font-weight:600;cursor:pointer;margin:0}
+nav button:hover{background:#cfddf0;transform:none}
+nav button.on{background:#fff;border-bottom-color:var(--pri);color:var(--dark)}
+main{max-width:1400px;margin:0 auto;padding:10px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:4px;margin-bottom:10px;overflow:hidden}
+.panel>.bar{padding:7px 12px;font-weight:700;background:linear-gradient(#f3f7fc,#dfe9f6);border-bottom:1px solid var(--line);color:var(--dark)}
+.body{padding:10px 12px}
+input,select,button{font:inherit;padding:6px 9px;border:1px solid #9fb4cf;border-radius:3px;background:#fff;color:var(--txt);margin:2px}
+input:focus,select:focus{outline:2px solid #9ec5f0;border-color:var(--pri)}
+button{cursor:pointer;font-weight:600;background:linear-gradient(#fff,#e8eff8);transition:.1s}
+button:hover{filter:brightness(.96)}
+.primary{background:linear-gradient(#3f78bd,#2d5f9f);color:#fff;border-color:#1f4e8c}
+.danger{background:linear-gradient(#e05252,#c62828);color:#fff;border-color:#a61f1f}
+.sm{padding:3px 8px;font-size:12px}.block{width:100%}
+.btn{display:inline-block;padding:6px 10px;border:1px solid #9fb4cf;border-radius:3px;background:linear-gradient(#fff,#e8eff8);font-weight:600;cursor:pointer}
+.ib{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.search{width:100%;max-width:430px;margin:0 0 8px}.hint{color:var(--mut);font-size:12px;margin:8px 0 0}
+/* ALV-style table */
+.alvbar{display:flex;align-items:center;gap:8px;padding:6px 8px;background:#f3f7fc;border:1px solid var(--line);border-bottom:0}
+.alvbar .tq{flex:1;max-width:320px;margin:0}.cnt{margin-left:auto;color:var(--mut);font-size:12px}
+.scroll{overflow:auto;border:1px solid var(--line);max-height:68vh;background:#fff}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{border:1px solid #dbe4f0;padding:6px 9px;text-align:left;white-space:nowrap}
+th{background:linear-gradient(#f1f6fc,#dbe6f4);position:sticky;top:0;z-index:1;color:#23364f;cursor:pointer;user-select:none}
+th:hover{background:#cfddf0}th.asc:after{content:" ▲"}th.desc:after{content:" ▼"}
+tbody tr:nth-child(even) td{background:#f7faff}tbody tr:hover td{background:#e3effd}
+td:first-child,th:first-child{color:var(--mut);text-align:center;width:34px}
+.badge{display:inline-block;padding:1px 9px;border-radius:3px;font-size:11.5px;font-weight:700;border:1px solid}
+.b-blue{background:#e3effd;color:#1d4ed8;border-color:#b9d3f5}.b-green{background:#e2f5e8;color:#166534;border-color:#a8dbb8}
+.b-amber{background:#fff3d6;color:#92580a;border-color:#efd08a}.b-red{background:#fde4e4;color:#b91c1c;border-color:#f0aaaa}.b-violet{background:#ede9fe;color:#6d28d9;border-color:#cdbff5}
+/* dashboard tiles */
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.tile{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px 14px;border:1px solid var(--line);border-left:5px solid var(--pri);border-radius:3px;background:#fff;cursor:pointer;font-weight:600;color:var(--txt);text-align:left}
+.tile:hover{box-shadow:0 3px 12px #1f4e8c22;transform:none}
+.tile b{font-size:30px;color:var(--dark);margin-top:6px}.ti{font-size:20px}
+.t-violet{border-left-color:#7c3aed}.t-teal{border-left-color:#0d9488}.t-amber{border-left-color:#d97706}.t-orange{border-left-color:#ea580c}.t-pink{border-left-color:#db2777}.t-red{border-left-color:#dc2626}
+.modes{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.mode{display:inline-flex;gap:6px;align-items:center;border:1px solid #9fb4cf;background:#f3f7fc;border-radius:3px;padding:5px 11px;font-weight:600;cursor:pointer}
+.mode:has(input:checked){background:#dbeafe;border-color:var(--pri);color:var(--dark)}
+.urow{border:1px solid var(--line);border-radius:3px;padding:8px 10px;margin-bottom:6px;background:#fbfdff}
+.uhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid #9fb4cf;background:#f3f7fc;border-radius:3px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer}
+.chip input{display:none;margin:0}.chip.on{background:#dbeafe;border-color:var(--pri);color:var(--dark)}
+#toasts{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;z-index:99;align-items:center}
+.toast{background:#1b2a3d;color:#fff;padding:9px 16px;border-radius:4px;box-shadow:0 6px 20px #0005;font-weight:600;max-width:92vw;transition:.35s}.toast.bad{background:var(--red)}
+#livepill{display:none;position:fixed;right:14px;bottom:40px;z-index:98;background:#c62828;color:#fff;border:0;border-radius:4px;padding:8px 14px;font-weight:700}
+#livepill.show{display:block}
+#cam{position:fixed;inset:0;background:#000c;display:none;padding:20px;z-index:100;text-align:center;overflow:auto}#reader{max-width:420px;margin:auto;background:#fff;border-radius:6px;overflow:hidden}
+footer{position:fixed;left:0;right:0;bottom:0;height:24px;z-index:6;display:flex;align-items:center;gap:14px;padding:0 12px;background:#dfe9f6;border-top:1px solid var(--line);font-size:11.5px;color:var(--mut)}
+footer i{width:9px;height:9px;border-radius:50%;background:var(--green);display:inline-block;margin-right:5px}footer i.off{background:var(--red)}
+/* login */
+.login-wrap{min-height:calc(100vh - 120px);display:flex;align-items:center;justify-content:center;padding:16px}
+.login-card{width:100%;max-width:440px;background:#f5f8fd;border:2px solid #3f78bd;border-radius:4px;box-shadow:0 10px 30px #1f4e8c44;text-align:left;overflow:hidden}
+.lt{background:linear-gradient(#3f78bd,#2d5f9f);color:#fff;font-weight:700;padding:7px 12px}
+.lh{display:flex;gap:14px;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line)}.lh img{width:56px;height:56px;border:1px solid var(--line);border-radius:6px;background:#fff;padding:4px}
+.lh h1{margin:0;font-size:17px;font-style:italic}.lh p{margin:2px 0 0;color:var(--mut)}
+.lf{padding:14px 18px}.lf label{display:grid;grid-template-columns:90px 1fr;align-items:center;margin-bottom:8px}
+.lf input{margin:0;padding:8px 9px;width:100%;background:#fff3a8}.lf input[readonly]{background:#eef1f5}
+@media(max-width:640px){nav button span{display:none}.cmd{display:none}.brand small{display:none}.uchip{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img class="logo" src="logo.png" alt="N"><div>NIRAX EWMS<small>WAREHOUSE MANAGEMENT • MD20</small></div></div>
+  <div class="cmd"><input id="cmd" list="cmdl" placeholder="Command / search… (e.g. Stock, Picking)" onkeydown="cmdGo(event)"><datalist id="cmdl"></datalist></div>
+  <span id="who"></span>
+</header>
+<nav id="nav"></nav>
+<main id="main"></main>
+<footer><span><i id="dot" class="off"></i><span id="st">Connecting…</span></span><span>Plant MD20 | Client 100</span><span id="sb" style="margin-left:auto"></span></footer>
+<div id="cam"><div id="reader"></div><button class="danger" onclick="stopScan()">✖ Camera band karo</button></div>
+<div id="toasts"></div>
+<button id="livepill" onclick="load()">🔴 Live update aaya — tap karke refresh karo</button>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="config.js"></script><script src="app.js"></script></body></html>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
