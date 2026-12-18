@@ -8,6 +8,9 @@
    - Inbound: SO/Item se YA Material se (scan option)
    - 1 user = 1 device login
    ============================================================ */
+const LIBS = { xlsx: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', qr: 'https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js' };
+const _lp = {};
+const lib = k => _lp[k] || (_lp[k] = new Promise((ok, no) => { const e = document.createElement('script'); e.src = LIBS[k]; e.onload = ok; e.onerror = () => { delete _lp[k]; no(new Error('Library load nahi hui — internet check karo')); }; document.head.appendChild(e); }));
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
@@ -28,6 +31,8 @@ const can = t => t === 'Home' ? true : t === 'Users' ? D.me.role === 'superadmin
 async function load() {
   const { data: { session } } = await db.auth.getSession();
   if (!session) return loginScreen();
+  if (!D) { try { const c = JSON.parse(localStorage.getItem('ewms_c') || 'null');
+    if (c && c.uid === session.user.id && c.d && c.d.me && c.d.me.role !== 'pending') { D = c.d; show(tab); } } catch (e) {} }   // pehle purana data turant dikhao
   const { data, error } = await db.rpc('w_data');
   if (error) { toast(error.message, 1); return; }
   D = data;
@@ -44,6 +49,7 @@ async function load() {
   D.picks = Array.isArray(D.picks) ? D.picks : [];
   D.log = Array.isArray(D.log) ? D.log : [];
   if (!Array.isArray(D.me.perms)) D.me.perms = [];
+  try { localStorage.setItem('ewms_c', JSON.stringify({ uid: session.user.id, d: { ...D, log: D.log.slice(0, 200) } })); } catch (e) {}
 
   // 1 user = 1 device: apna device tag register karo (naya login purane device ko kick karta hai)
   myTag = localStorage.getItem('ewms_dev');
@@ -136,7 +142,7 @@ async function login() {
   const { error } = await db.auth.signInWithPassword({ email: mail($('u').value), password: $('p').value });
   if (error) toast(error.message, 1); else { claimed = false; load(); }
 }
-async function logout() { await db.auth.signOut(); location.reload(); }
+async function logout() { localStorage.removeItem('ewms_c'); await db.auth.signOut(); location.reload(); }
 async function password() {
   const p = prompt('Naya password (kam se kam 8 characters)');
   if (!p) return;
@@ -429,6 +435,7 @@ function report() {
 
 /* ---------------- excel upload / download ---------------- */
 async function excel(input, fn) {
+  try { await lib('xlsx'); } catch (e) { return toast(e.message, 1); }
   const wb = XLSX.read(await input.files[0].arrayBuffer());
   const p = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false }).map(row => {
     const get = re => { const k = Object.keys(row).find(k => re.test(k.replace(/\s+/g, ' ').trim())); return k ? String(row[k]).trim() : ''; };
@@ -449,7 +456,8 @@ async function excel(input, fn) {
   if (c !== null) c > 0 ? toast(c + ' lines process ho gayi') : toast('Koi line process nahi hui (duplicate / qty check karo)', 1);
   input.value = '';
 }
-function save(sheets, name) {
+async function save(sheets, name) {
+  try { await lib('xlsx'); } catch (e) { return toast(e.message, 1); }
   const wb = XLSX.utils.book_new();
   Object.entries(sheets).forEach(([sn, rows]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), sn));
   XLSX.writeFile(wb, name + '.xlsx');
@@ -463,6 +471,7 @@ function fmtInbound() {
 
 /* ---------------- camera scan ---------------- */
 async function scan(id) {
+  try { await lib('qr'); } catch (e) { return toast(e.message, 1); }
   $('cam').style.display = 'block'; scanner = new Html5Qrcode('reader');
   try {
     await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 250 }, async text => {
