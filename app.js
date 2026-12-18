@@ -179,6 +179,15 @@ function loginScreen() {
 const panel = (title, html) => `<section class="panel"><div class="bar">${title}</div><div class="body">${html}</div></section>`;
 const cam = id => `<button class="sm" title="Scan" onclick="scan('${id}')">📷</button>`;
 const key = x => esc(x.mat ? `${x.mat} • ${x.stkno || ''}` : `${x.so_no || ''}/${x.item_no || ''}`);
+// pick ke liye asli rack: stock table se (jahan putaway ho chuka hai wahi rack dikhao)
+const rackInfo = p => {
+  const st = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0);
+  if (!st.length) return p.rack ? esc(p.rack) : badge('Stock nahi mila');
+  const put = st.filter(s => s.rack), tot = {};
+  if (!put.length) return badge('Putaway pending');
+  put.forEach(s => tot[s.rack] = (tot[s.rack] || 0) + s.bal);
+  return Object.entries(tot).map(([r, q]) => `<b>${esc(r)}</b> (${q})`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
+};
 const delBtn = (t, id) => `<button class="sm danger" title="Delete request (approval ke saath)" onclick="delReq('${t}',${id})">🗑</button>`;
 const uname = id => { const u = (D.users || []).find(x => x.id === id); return u ? esc(u.uid) : '—'; };
 const fmtT = t => t ? esc(String(t).slice(0, 16).replace('T', ' ')) : '—';
@@ -275,7 +284,7 @@ function show(t) {
     const pickers = D.users.filter(u => u.role !== 'pending');
     const rows = D.picks.filter(p => p.picked < p.qty);
     m.innerHTML = panel(`Picker assign / approve (${rows.length})`,
-      table(['SO/Item', 'Qty', 'Rack', 'Status', 'Assigned to', 'Assign karo', 'Del'], rows.map(p => [key(p), p.qty, p.rack ? esc(p.rack) : '—', badge(state(p)), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
+      table(['SO/Item', 'Qty', 'Rack', 'Status', 'Assigned to', 'Assign karo', 'Del'], rows.map(p => [key(p), p.qty, rackInfo(p), badge(state(p)), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
         `<select onchange="act('w_assign',{p:${p.id},p_user:this.value})"><option value="" disabled selected>${p.approved ? 'Choose picker' : 'Approve + assign'}</option>${pickers.map(u => `<option value="${u.id}" ${u.id === p.picker ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>`,
         delBtn('pick', p.id)])));
   }
@@ -283,7 +292,7 @@ function show(t) {
   else if (tab === 'Picking') {
     const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id);
     m.innerHTML = panel(`Picking (${rows.length})`,
-      table(['SO/Item', 'Rack', 'Pending', 'Confirm', 'Del'], rows.map(p => [key(p), p.rack ? esc(p.rack) : 'Putaway area', p.qty - p.picked,
+      table(['SO/Item', 'Rack (stock)', 'Pending', 'Confirm', 'Del'], rows.map(p => [key(p), rackInfo(p), p.qty - p.picked,
         `<span class="ib"><input id="k${p.id}" placeholder="Rack scan">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" style="width:80px"><button class="primary sm" onclick="act('w_pick',{p:${p.id},p_rack:$('k${p.id}').value,p_qty:+$('n${p.id}').value})">✔ Submit</button></span>`,
         delBtn('pick', p.id)])));
   }
