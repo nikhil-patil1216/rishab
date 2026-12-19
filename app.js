@@ -7,6 +7,8 @@
    - Short Close module (entry -> assign -> pick -> putaway back)
    - Inbound: by SO/Item OR by Material (scan option), optional Customer name
    - v9: Picking capped to stock (short pick keeps the rest pending), Putaway qty (partial putaway), Partial option removed, Back = Unassign
+   - v10: mobile card tables, progress bars, table Excel export, rack master (racks table), icons
+   - v11: dark mode, dashboard chart, scan->qty cursor, pick list + QR labels, FIFO tip, picker report, notifications, offline queue, putaway reverse, login animation
    - 1 user = 1 device login (v8: second device is refused, first device is never kicked)
    - v7: whole UI in simple English, customer name (optional) in Inbound / Stock / Sales Order,
          fixed: a new row was being added automatically on live refresh
@@ -70,7 +72,7 @@ async function load() {
   if (!session) return loginScreen();
   if (!D) { try { const c = JSON.parse(localStorage.getItem('ewms_c') || 'null');
     if (c && c.uid === session.user.id && c.d && c.d.me && c.d.me.role !== 'pending') { D = c.d; show(tab); } } catch (e) {} }   // show the old data instantly
-  const [main, cu] = await Promise.all([db.rpc('w_data'), db.rpc('w_cust').then(r => r, () => ({}))]);
+  const [main, cu, rk] = await Promise.all([db.rpc('w_data'), db.rpc('w_cust').then(r => r, () => ({})), db.from('racks').select('code').then(r => r, () => ({}))]);
   const { data, error } = main;
   if (error) { toast(error.message, 1); return; }
   D = data;
@@ -85,6 +87,7 @@ async function load() {
   D.stock = Array.isArray(D.stock) ? D.stock : [];
   D.so = Array.isArray(D.so) ? D.so : [];
   D.picks = Array.isArray(D.picks) ? D.picks : [];
+  D.racks = rk && Array.isArray(rk.data) && rk.data.length ? rk.data.map(r => String(r.code).trim().toUpperCase()) : null;   // null = rack master not set up -> no check
   D.log = Array.isArray(D.log) ? D.log : [];
   D.trash = Array.isArray(D.trash) ? D.trash : [];
   if (!Array.isArray(D.me.perms)) D.me.perms = [];
@@ -275,6 +278,20 @@ function pickStock(p) {
     .forEach(x => lock.push(`Short close (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - (x.picked || 0)}`));
   return { soQty: so ? so.need : p.qty, found, racked, inPut, lock: lock.length ? lock.join('<br>') : '—' };
 }
+const prog = (a, b) => `<span class="pbar" title="${a}/${b}"><i style="width:${b ? Math.min(100, a / b * 100) : 0}%"></i></span><small>${a}/${b}</small>`;
+const rackOk = r => !D.racks || !String(r || '').trim() || D.racks.includes(String(r).trim().toUpperCase());
+function tExport(b) {
+  const t = b.closest('.alv').querySelector('table');
+  const rows = [...t.rows].filter(r => r.style.display !== 'none').map(r => [...r.cells].slice(1).map(c => c.textContent.trim()));
+  save({ Data: rows }, 'nirax_' + tab.replace(/\s/g, '_') + '_' + new Date().toISOString().slice(0, 10));
+}
+async function rackAdd() {
+  const v = prompt('Rack codes (comma separated), e.g. A-01, A-02, B-01'); if (!v) return;
+  const rows = [...new Set(v.split(',').map(x => x.trim().toUpperCase()).filter(Boolean))].map(code => ({ code }));
+  const { error } = await db.from('racks').upsert(rows, { onConflict: 'code' });
+  if (error) return toast(error.message, 1);
+  toast(rows.length + ' rack(s) saved'); load();
+}
 const delBtn = (t, id) => !canDo(tab + ':Delete') ? '' : `<button class="sm danger" title="Delete request (needs approval)" onclick="delReq('${t}',${id})">${ico('trash', 14)}</button>`;
 const uname = id => { const u = (D.users || []).find(x => x.id === id); return u ? esc(u.uid) : '—'; };
 const fmtT = t => t ? esc(String(t).slice(0, 16).replace('T', ' ')) : '—';
@@ -284,7 +301,7 @@ const badge = t => {
   return `<span class="badge b-${c}">${esc(t)}</span>`;
 };
 const table = (h, r) => r.length
-  ? `<div class="alv"><div class="alvbar"><input class="tq" placeholder="🔍 Search in table…" oninput="tfilter(this)"><span class="cnt">${r.length} / ${r.length} rows</span></div><div class="scroll"><table><thead><tr><th>#</th>${h.map(x => `<th onclick="tsort(this)">${x}</th>`).join('')}</tr></thead><tbody>${r.map((c, i) => `<tr><td>${i + 1}</td>${c.map(x => `<td>${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`
+  ? `<div class="alv"><div class="alvbar"><input class="tq" placeholder="🔍 Search in table…" oninput="tfilter(this)"><span class="cnt">${r.length} / ${r.length} rows</span><button class="sm" onclick="tExport(this)">⬇ Excel</button></div><div class="scroll"><table><thead><tr><th>#</th>${h.map(x => `<th onclick="tsort(this)">${x}</th>`).join('')}</tr></thead><tbody>${r.map((c, i) => `<tr><td>${i + 1}</td>${c.map((x, j) => `<td data-label="${esc(String(h[j] ?? '').replace(/<[^>]*>/g, ''))}">${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`
   : '<p class="hint">No entries.</p>';
 const match = (s, q) => !q || [s.so_no, s.item_no, s.mat, s.stkno, s.cust, s.rack, s.d].join(' ').toUpperCase().includes(q.trim().toUpperCase());
 const state = p => !p.approved ? 'Admin approval pending' : p.picked < p.qty ? (p.picker ? 'Picking pending' : 'Assign pending') : p.packed < p.picked ? 'Packing pending' : 'Packed';
@@ -328,6 +345,7 @@ function show(t) {
   document.body.classList.remove('nologin');
   $('nav').innerHTML = navHtml();
   $('who').innerHTML = `<span class="uchip">${ico('user', 14)} ${esc(D.me.uid)} <b>${esc(D.me.role)}</b></span>
+    <button title="Dark / Light" onclick="toggleDark()">🌓</button>
     <button title="Change password" onclick="password()">${ico('key', 16)}</button>
     <button title="Logout" onclick="logout()">${ico('power', 16)}</button>`;
   $('cmdl').innerHTML = Object.keys(ICON).filter(can).map(x => `<option value="${x}">`).join(''); $('sb').textContent = D.me.uid + ' • ' + D.me.role;
@@ -399,6 +417,7 @@ function show(t) {
   else if (tab === 'Putaway') {
     const rows = D.stock.filter(s => !s.rack && match(s, pwQ));
     m.innerHTML = panel(`Putaway (${rows.length})`, `
+      ${D.me.role === 'superadmin' ? '<div class="btns" style="margin:0 0 8px"><button class="sm" onclick="rackAdd()">➕ Add racks (master)</button><span class="hint" style="margin:6px 0 0">' + (D.racks ? D.racks.length + ' racks in master' : 'Rack master empty — any rack is accepted') + '</span></div>' : ''}
       <input id="spsq" class="search" placeholder="🔍 Search — SO / item / material / stock no / customer" value="${esc(pwQ)}" oninput="setQ(this,'pw')">
       ${table(['Item', 'Customer', 'Pending qty', 'Already in racks', 'Date', 'Putaway qty + rack', 'Del'], rows.map(s => {
         const same = x => s.so_no ? (x.so_no === s.so_no && x.item_no === s.item_no) : (x.mat === s.mat && x.stkno === s.stkno);
@@ -417,7 +436,7 @@ function show(t) {
       + panel(`Order status (${rows.length})`, `
         <input id="sosq" class="search" placeholder="🔍 Search SO / item / customer" value="${esc(soQ)}" oninput="setQ(this,'so')">
         ${table(['SO/Item', 'Customer', 'Virtual qty', 'Picked qty', 'Status', 'Date', 'Del'],
-          rows.map(o => [key(o), cust(o), o.need, D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), badge(soStatus(o)), o.d, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
+          rows.map(o => [key(o), cust(o), o.need, prog(D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), o.need), badge(soStatus(o)), o.d, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
   }
 
   else if (tab === 'Assign') {
@@ -435,7 +454,7 @@ function show(t) {
     m.innerHTML = panel(`Picking (${rows.length})`,
       table(['SO/Item', 'Rack', 'SO qty', 'Stock found', 'Locked in other tasks', 'Picked', 'Pending', 'Confirm', 'Del'], rows.map(p => {
         const st = pickStock(p), pend = p.qty - p.picked, mx = Math.min(pend, st.found);
-        return [key(p), rackInfo(p), st.soQty, st.found + (st.inPut ? ` <small>(${st.inPut} in putaway)</small>` : ''), st.lock, p.picked, pend,
+        return [key(p), rackInfo(p) + fifoTip(p), st.soQty, st.found + (st.inPut ? ` <small>(${st.inPut} in putaway)</small>` : ''), st.lock, prog(p.picked, p.qty), pend,
         `<span class="ib"><input id="k${p.id}" placeholder="Scan rack">${cam('k' + p.id)}<input id="n${p.id}" type="number" min="1" max="${mx}" placeholder="Qty" value="${mx > 0 ? mx : ''}" style="width:80px" ${mx > 0 ? '' : 'disabled'} oninput="pickHint(${p.id},${pend},${mx})">
           <button id="pb${p.id}" class="primary sm" ${mx > 0 ? '' : 'disabled'} onclick="pickSubmit(${p.id},${pend},${mx})">${mx < pend ? '◐ Submit (short)' : '✔ Submit'}</button>
           <span id="ph${p.id}" class="hint" style="margin:0">${mx <= 0 ? 'No stock — nothing can be picked yet' : mx < pend ? `Stock is only ${st.found} — max ${mx} can be picked, ${pend - mx} stays pending` : ''}</span>
@@ -746,6 +765,7 @@ async function pickSubmit(id, pending, max) {
   if (!(q > 0)) return toast('Enter the qty', 1);
   if (q > pending) return toast(`Qty cannot be more than pending (${pending})`, 1);
   if (q > max) return toast(`Only ${max} available in stock — you cannot pick more`, 1);
+  if (!rackOk($('k' + id).value)) return toast(`Rack "${$('k' + id).value}" is not in the rack master`, 1);
   const msg = q === pending
     ? `Submit ${q} qty as picked? It will be deducted from the stock balance.`
     : `Submit ${q} of ${pending}? The remaining ${pending - q} will stay pending in your Picking list.`;
@@ -775,6 +795,7 @@ async function pwSubmit(id, bal) {
   if (!(q > 0)) return toast('Enter the putaway qty', 1);
   if (q > bal) return toast(`Putaway qty cannot be more than pending (${bal})`, 1);
   if (!r) return toast('Enter / scan the rack', 1);
+  if (!rackOk(r)) return toast(`Rack "${r}" is not in the rack master`, 1);
   if (q < bal && !confirm(`Put away ${q} of ${bal} in rack ${r}? The remaining ${bal - q} will stay pending in Putaway.`)) return;
   const c = await act('w_putaway_q', { p: id, p_rack: r, p_qty: q });
   if (c !== null) toast(q < bal ? `${q} put away — ${bal - q} still pending` : 'Putaway done');
@@ -878,7 +899,7 @@ async function scan(id) {
       if (id[0] === 's' && /^\d+$/.test(i)) { if (b) $('i' + i).value = b; if (c) $('c' + i).value = c; }      // SO/Item/Qty
       else if (id[0] === 'm' && /^\d+$/.test(i)) { if (b) $('t' + i).value = b; if (c) $('n' + i).value = c; } // Material/StockNo/Qty
       else if (id === 'scso' && b) $('scit').value = b;                                                       // SO/Item
-      $(id).value = a;
+      $(id).value = a; scanNext(id);
     });
   } catch (e) { toast('Could not open the camera: ' + e, 1); stopScan(); }
 }
@@ -904,3 +925,186 @@ window.addEventListener('beforeunload', e => {          // do not close / refres
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 load();
+/* ---------------- v10 look: progress bars + mobile card tables (injected, index.html needs no change) ---------------- */
+(function () {
+  const st = document.createElement('style');
+  st.textContent = `.pbar{width:80px;height:7px;background:#dbe4f0;border-radius:4px;overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px}.pbar i{display:block;height:100%;background:var(--green)}
+@media(max-width:640px){
+ button,input,select{min-height:40px;font-size:14px}.sm{padding:8px 12px;font-size:13px}
+ .alv .scroll{max-height:none;border:0;background:none;overflow:visible}
+ .alv table,.alv tbody,.alv tr,.alv td{display:block;width:100%}.alv thead{display:none}
+ .alv tbody tr{background:#fff;border:1px solid var(--line);border-left:5px solid var(--pri);border-radius:6px;margin:0 0 10px;padding:4px 0;box-shadow:0 1px 4px #1f4e8c18}
+ .alv td{display:flex;justify-content:space-between;align-items:center;gap:10px;white-space:normal;border:0;padding:6px 12px;text-align:right;background:none!important}
+ .alv td:before{content:attr(data-label);font-weight:700;color:var(--mut);font-size:11.5px;text-align:left;flex:0 0 38%}
+ .alv td:first-child{display:none}.alv .ib{justify-content:flex-end}
+}`;
+  document.head.appendChild(st);
+})();
+
+
+/* ================= v11 ================= */
+(function () {
+  const st = document.createElement('style');
+  st.textContent = `
+/* ---- dark mode ---- */
+body.dark{--bg:#0e1622;--card:#16212f;--line:#2a3a50;--txt:#e4ebf5;--mut:#93a5bd;--dark:#9ec5f0;background:linear-gradient(#0b121c,#0e1622)}
+body.dark input,body.dark select,body.dark button:not(.primary):not(.danger),body.dark .btn{background:#1c2a3c;color:var(--txt);border-color:#3b4f6b}
+body.dark .panel>.bar,body.dark .alvbar{background:#1b2a3d;color:#bcd6f5}
+body.dark th{background:#1f2f45;color:#cfe0f5}body.dark td{border-color:#26364c}
+body.dark tbody tr:nth-child(even) td{background:#192536}body.dark tbody tr:hover td{background:#223653}
+body.dark .scroll,body.dark .tile,body.dark .urow,body.dark .alv td{background:#16212f}
+body.dark aside{background:#121c2a}body.dark nav button:hover{background:#1e2f45}body.dark nav button.on{background:#1f3a5e}
+body.dark footer{background:#121c2a}body.dark .mode,body.dark .chip{background:#1c2a3c;color:var(--txt)}
+body.dark .login-card,body.dark .lh{background:#16212f}body.dark .lf input{background:#26354a;color:#fff}
+body.dark .b-blue,body.dark .b-green,body.dark .b-amber,body.dark .b-red,body.dark .b-violet{filter:brightness(.92)}
+/* ---- login animation ---- */
+body.nologin{background:linear-gradient(120deg,#16406e,#2f6db5,#0d9488,#1f4e8c);background-size:300% 300%;animation:bgmove 14s ease infinite}
+.login-wrap{position:relative;overflow:hidden}
+.login-wrap:before,.login-wrap:after{content:"";position:absolute;border-radius:50%;background:#ffffff1f;filter:blur(2px);animation:floaty 9s ease-in-out infinite}
+.login-wrap:before{width:260px;height:260px;left:8%;top:12%}.login-wrap:after{width:180px;height:180px;right:10%;bottom:10%;animation-delay:-4s}
+.login-card{position:relative;z-index:1;animation:cardin .7s cubic-bezier(.2,.8,.2,1) both}
+.lh img{animation:pulse 2.6s ease-in-out infinite}.lt{background-size:200% 100%;animation:shine 4s linear infinite;background-image:linear-gradient(90deg,#3f78bd,#4f8fd8,#3f78bd)}
+.lf label{animation:cardin .6s .25s both}.lf button{animation:cardin .6s .45s both}
+@keyframes bgmove{0%{background-position:0 50%}50%{background-position:100% 50%}100%{background-position:0 50%}}
+@keyframes floaty{0%,100%{transform:translate(0,0)}50%{transform:translate(30px,-28px)}}
+@keyframes cardin{from{opacity:0;transform:translateY(26px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 #3f78bd66}50%{box-shadow:0 0 0 10px #3f78bd00}}
+@keyframes shine{to{background-position:-200% 0}}
+.tiles .tile{transition:transform .15s,box-shadow .15s}.tiles .tile:hover{transform:translateY(-3px);box-shadow:0 8px 20px #1f4e8c33}
+button.primary:active,button.danger:active{transform:scale(.97)}
+/* ---- chart ---- */
+.ch{display:flex;gap:14px;align-items:flex-end;height:150px;padding-top:6px}.chd{flex:1;text-align:center;font-size:11px;color:var(--mut)}
+.chb{display:flex;gap:3px;align-items:flex-end;height:120px;justify-content:center}.chb i{width:14px;border-radius:3px 3px 0 0;display:block;animation:grow .7s ease both;transform-origin:bottom;position:relative}
+@keyframes grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+.lg{display:flex;gap:14px;margin-top:8px;font-size:12px}.lg span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:var(--c)}
+#qpill{display:none;position:fixed;left:14px;bottom:40px;z-index:98;background:#d97706;color:#fff;border-radius:4px;padding:6px 12px;font-weight:700}`;
+  document.head.appendChild(st);
+  if (localStorage.getItem('ewms_dark') === '1') document.body.classList.add('dark');
+  const qp = document.createElement('div'); qp.id = 'qpill'; document.body.appendChild(qp);
+})();
+
+function toggleDark() {
+  const on = document.body.classList.toggle('dark');
+  try { localStorage.setItem('ewms_dark', on ? '1' : '0'); } catch (e) {}
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = on ? '#16212f' : '#2f5f9e';
+}
+
+/* ---- scan -> jump to qty box ---- */
+function scanNext(id) {
+  const map = [[/^k(\d+)$/, 'n'], [/^r(\d+)$/, 'pq'], [/^pk(\d+)$/, 'qn']];
+  for (const [re, nx] of map) { const m = re.exec(id); if (m) { const e = $(nx + m[1]); if (e) { e.focus(); try { e.select(); } catch (x) {} } return; } }
+}
+
+/* ---- FIFO tip (oldest stock first) ---- */
+function fifoTip(p) {
+  const r = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id)[0];
+  return r ? `<br><small title="Oldest stock — pick this first">⏱ FIFO: <b>${esc(r.rack)}</b> (${esc(r.d || '')})</small>` : '';
+}
+
+/* ---- print: pick list / QR labels ---- */
+function printWin(title, html) {
+  const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print', 1);
+  w.document.write(`<!doctype html><meta charset="utf-8"><title>${title}</title><style>body{font:13px Arial;margin:14px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #444;padding:6px;text-align:left}.g{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.l{border:1px solid #000;padding:6px;text-align:center;page-break-inside:avoid;display:flex;flex-direction:column;align-items:center}.l b{display:block}@media print{button{display:none}}</style>${html}<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"><\/script><script>document.querySelectorAll('[data-qr]').forEach(function(e){new QRCode(e,{text:e.dataset.qr,width:90,height:90})});setTimeout(function(){print()},900)<\/script>`);
+  w.document.close();
+}
+const lab = (q, a, b) => `<div class="l"><div data-qr="${esc(q)}"></div><b>${a}</b><span>${b}</span></div>`;
+function printStock() {
+  const rows = D.stock.filter(s => s.bal > 0 && match(s, stockQ));
+  if (!rows.length) return toast('No stock to print', 1);
+  printWin('Stock labels', '<div class="g">' + rows.map(s => lab((s.so_no ? s.so_no + '/' + s.item_no : s.mat + '/' + s.stkno) + '/' + s.bal, key(s), (s.rack ? esc(s.rack) : 'Putaway') + ' • Qty ' + s.bal)).join('') + '</div>');
+}
+function printRacks() {
+  if (!D.racks) return toast('Rack master is empty — add racks first', 1);
+  printWin('Rack labels', '<div class="g">' + D.racks.map(r => lab(r, '<span style="font-size:18px">' + esc(r) + '</span>', 'RACK')).join('') + '</div>');
+}
+function printPick() {
+  const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id);
+  if (!rows.length) return toast('No picking tasks', 1);
+  printWin('Pick list', `<h3>Pick list — ${esc(D.me.uid)} — ${new Date().toLocaleString()}</h3><table><tr><th>#</th><th>SO/Item</th><th>Rack (FIFO)</th><th>Pending</th><th>Picked ✔</th><th>QR</th></tr>${rows.map((p, i) => {
+    const f = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)))[0];
+    return `<tr><td>${i + 1}</td><td>${key(p)}</td><td>${f ? esc(f.rack) : '—'}</td><td>${p.qty - p.picked}</td><td></td><td><div data-qr="${esc(p.so_no + '/' + p.item_no + '/' + (p.qty - p.picked))}"></div></td></tr>`; }).join('')}</table>`);
+}
+
+/* ---- notifications ---- */
+document.addEventListener('click', () => { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); }, { once: true });
+function ping(msg) {
+  toast('🔔 ' + msg);
+  try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {}
+  try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(); o.frequency.value = 880; o.connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 180); } catch (e) {}
+  try { if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('NIRAX EWMS', { body: msg, icon: 'icon-192.png' }); } catch (e) {}
+}
+const _onChange = onChange;
+onChange = function (t, x) {
+  try {
+    if (D && D.me) {
+      if (t === 'picks' && x.eventType !== 'DELETE' && x.new && x.new.picker === D.me.id) {
+        const old = D.picks.find(r => r.id === x.new.id);
+        if (!old || old.picker !== D.me.id) ping('New pick task: ' + x.new.so_no + '/' + x.new.item_no);
+      }
+      if (t === 'dels' && x.eventType === 'INSERT' && x.new && x.new.status === 'pending' && can('Approvals') && x.new.by_uid !== D.me.uid) ping('New approval request');
+    }
+  } catch (e) {}
+  return _onChange(t, x);
+};
+
+/* ---- offline queue (pick / putaway / pack are saved and synced when internet returns) ---- */
+const QK = 'ewms_q', QF = ['w_pick', 'w_putaway_q', 'w_pack'];
+const qGet = () => { try { return JSON.parse(localStorage.getItem(QK) || '[]'); } catch (e) { return []; } };
+function qSet(a) { try { localStorage.setItem(QK, JSON.stringify(a)); } catch (e) {} const p = $('qpill'); if (p) { p.style.display = a.length ? 'block' : 'none'; p.textContent = '📴 ' + a.length + ' offline entries waiting to sync'; } }
+const _act = act;
+act = async function (fn, args) {
+  if (!navigator.onLine && QF.includes(fn)) { const q = qGet(); q.push({ fn, args }); qSet(q); toast('📴 Offline — saved on this phone, will sync automatically'); return true; }
+  return _act(fn, args);
+};
+let qBusy = false;
+async function qSync() {
+  const q = qGet(); if (!navigator.onLine || qBusy || !q.length) return; qBusy = true;
+  let ok = 0; const rest = [];
+  for (const it of q) {
+    const { error } = await db.rpc(it.fn, it.args);
+    if (!error) ok++; else if (/fetch|network/i.test(error.message)) rest.push(it); else toast('Offline entry rejected: ' + error.message, 1);
+  }
+  qSet(rest); qBusy = false; if (ok) toast(ok + ' offline entries synced'); load();
+}
+window.addEventListener('online', qSync); setTimeout(() => { qSet(qGet()); qSync(); }, 3000);
+
+/* ---- putaway reverse ---- */
+async function putRev(id) {
+  const note = prompt('Reason for reversing this putaway (required):'); if (note === null) return;
+  if (!note.trim()) return toast('Reason is required', 1);
+  if (await act('w_putaway_rev', { p: id, p_note: note.trim() }) !== null) toast('Putaway reversed — back in Putaway pending');
+}
+
+/* ---- extra panels added after the normal screen is drawn (existing screens are untouched) ---- */
+const _show = show;
+show = function (t) {
+  _show(t);
+  try { v11Extras(); } catch (e) { console.error(e); }
+};
+function v11Extras() {
+  const m = PT || $('main'); if (!m || !D || !D.me) return;
+  const btn = (f, l) => `<button class="sm" onclick="${f}()">${l}</button>`;
+  if (tab === 'Home') {
+    const loc = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
+    const days = [...Array(7)].map((_, i) => new Date(loc - (6 - i) * 864e5).toISOString().slice(0, 10));
+    const A = [['RECEIVED', '#2f6db5'], ['PICKED', '#d97706'], ['PACKED', '#188038']];
+    const cnt = days.map(d => A.map(([a]) => D.log.filter(l => l.d === d && String(l.action).toUpperCase() === a).length));
+    const mx = Math.max(1, ...cnt.flat());
+    m.insertAdjacentHTML('beforeend', panel('📈 Last 7 days activity', `<div class="ch">${days.map((d, i) => `<div class="chd"><div class="chb">${cnt[i].map((v, j) => `<i title="${A[j][0]}: ${v}" style="height:${Math.max(2, v / mx * 100)}%;background:${A[j][1]}"></i>`).join('')}</div>${d.slice(5)}</div>`).join('')}</div>
+      <div class="lg">${A.map(([a, c]) => `<span style="--c:${c}">${a}</span>`).join('')}</div>`));
+  }
+  if (tab === 'Stock') m.insertAdjacentHTML('afterbegin', `<div class="btns" style="margin:0 0 10px">${btn('printStock', '🏷 Print QR labels')}${D.me.role === 'superadmin' ? btn('printRacks', '🏷 Rack labels') : ''}</div>`);
+  if (tab === 'Picking') m.insertAdjacentHTML('afterbegin', `<div class="btns" style="margin:0 0 10px">${btn('printPick', '🖨 Print pick list')}</div>`);
+  if (tab === 'Putaway' && isBoss()) {
+    const rows = D.stock.filter(s => s.rack && s.bal > 0 && s.bal === s.qty && !(s.so_no && D.picks.some(p => p.so_no === s.so_no && p.item_no === s.item_no && p.picked > 0)));
+    m.insertAdjacentHTML('beforeend', panel(`Putaway reverse (${rows.length})`, table(['Item', 'Customer', 'Qty', 'Rack', 'Date', 'Reverse'],
+      rows.map(s => [key(s), cust(s), s.bal, esc(s.rack), s.d, `<button class="danger sm" onclick="putRev(${s.id})">⟲ Reverse</button>`])) + '<p class="hint">Only stock that is not picked yet can be reversed — it goes back to Putaway pending.</p>'));
+  }
+  if (tab === 'Reports') {
+    const loc = new Date(Date.now() - new Date().getTimezoneOffset() * 60000), today = loc.toISOString().slice(0, 10), wk = new Date(loc - 6 * 864e5).toISOString().slice(0, 10);
+    const U = {}; D.log.forEach(l => { if (!l.uid || !l.d || l.d < wk) return; const a = String(l.action).toUpperCase(), u = U[l.uid] = U[l.uid] || { pt: 0, p: 0, w: 0, k: 0 };
+      if (a === 'PICKED') { u.p += +l.qty || 0; if (l.d === today) u.pt += +l.qty || 0; } else if (a === 'PUTAWAY') u.w += +l.qty || 0; else if (a === 'PACKED') u.k += +l.qty || 0; });
+    m.insertAdjacentHTML('beforeend', panel('👥 Picker / user productivity (last 7 days)', table(['User', 'Picked today', 'Picked (7d)', 'Putaway (7d)', 'Packed (7d)'],
+      Object.entries(U).sort((a, b) => b[1].p - a[1].p).map(([u, v]) => [esc(u), v.pt, v.p, v.w, v.k]))));
+  }
+}
