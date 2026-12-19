@@ -72,6 +72,12 @@ async function load() {
   if (!session) return loginScreen();
   if (!D) { try { const c = JSON.parse(localStorage.getItem('ewms_c') || 'null');
     if (c && c.uid === session.user.id && c.d && c.d.me && c.d.me.role !== 'pending') { D = c.d; show(tab); } } catch (e) {} }   // show the old data instantly
+  myTag = localStorage.getItem('ewms_dev');
+  if (!myTag) {
+    myTag = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Date.now() + Math.random().toString(36).slice(2);
+    localStorage.setItem('ewms_dev', myTag);
+  }
+  const claimP = claimed ? null : db.rpc('w_claim', { p: myTag }).then(r => r, e => ({ error: e }));   // device check runs together with the data load
   const [main, cu, rk] = await Promise.all([db.rpc('w_data'), db.rpc('w_cust').then(r => r, () => ({})), db.from('racks').select('code').then(r => r, () => ({}))]);
   const { data, error } = main;
   if (error) { toast(error.message, 1); return; }
@@ -95,13 +101,8 @@ async function load() {
   try { localStorage.setItem('ewms_c', JSON.stringify({ uid: session.user.id, d: { ...D, log: D.log.slice(0, 200) } })); } catch (e) {}
 
   // 1 user = 1 device: the FIRST device keeps the login, a second device is refused (nobody gets kicked)
-  myTag = localStorage.getItem('ewms_dev');
-  if (!myTag) {
-    myTag = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Date.now() + Math.random().toString(36).slice(2);
-    localStorage.setItem('ewms_dev', myTag);
-  }
-  if (!claimed) {
-    const r = await db.rpc('w_claim', { p: myTag });
+  if (claimP) {
+    const r = await claimP;
     if (r.error) toast('⚠ Run the new session SQL in Supabase (w_claim) — device lock is not active', 1);
     else if (r.data === 'busy') return busy();
     else claimed = true;
@@ -209,12 +210,19 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && D 
 window.addEventListener('focus', () => { if (D && D.me) refreshSoon(); });   // a kicked device notices as soon as someone comes back to it
 
 async function login() {
+  const b = document.querySelector('.lf button.primary');
+  if (b) { if (b.disabled) return; b.disabled = true; b.textContent = 'Logging in…'; }
   const { error } = await db.auth.signInWithPassword({ email: mail($('u').value), password: $('p').value });
-  if (error) toast(error.message, 1); else { claimed = false; load(); }
+  if (error) { toast(error.message, 1); if (b) { b.disabled = false; b.textContent = '✔ Log On'; } }
+  else { claimed = false; await load(); }
 }
 async function logout() {
-  try { await db.rpc('w_release', { p: myTag || localStorage.getItem('ewms_dev') }); } catch (e) {}   // free this user for other devices
-  localStorage.removeItem('ewms_c'); await db.auth.signOut({ scope: 'local' }); location.reload();
+  const tag = myTag || localStorage.getItem('ewms_dev');
+  localStorage.removeItem('ewms_c');
+  const rel = db.rpc('w_release', { p: tag }).then(() => {}, () => {});   // free this user for other devices (in background)
+  loginScreen();                                                          // login screen shows instantly
+  await Promise.race([rel, new Promise(r => setTimeout(r, 2500))]);       // wait max 2.5 sec for release
+  try { await db.auth.signOut({ scope: 'local' }); } catch (e) {}
 }
 async function password() {
   const p = prompt('New password (at least 8 characters)');
@@ -1300,7 +1308,7 @@ function topMenu(el, n) {
     Goto: Object.keys(ICON).filter(can).map(x => [x, () => show(x)]),
     Settings: [['Dark / Light mode', () => toggleDark()], ['Change password', () => password()]],
     System: [['Log off', () => logout()]],
-    Help: [['About NIRAX EWMS', () => toast('NIRAX EWMS • Client 100 • Warehouse Management')]]
+    Help: [['Contact / Support', () => helpContact()], ['About NIRAX EWMS', () => toast('NIRAX EWMS • Client 100 • Warehouse Management')]]
   };
   ddOpen(el, n, M[n] || []);
 }
@@ -1318,4 +1326,16 @@ function sapAfter() {
     const direct = vis.length === 1, n = vis.reduce((a, x) => a + (c[x] || 0), 0);
     return `<button class="tb${vis.includes(tab) ? ' on' : ''}" data-dd="g${i}" onclick="${direct ? `show('${vis[0]}')` : `tabDD(this,${i})`}">${ico(TGI[g], 16)}<span>${g}</span>${direct ? '' : '<i class="car">▾</i>'}${n ? `<em>${n}</em>` : ''}</button>`;
   }).join('');
+}
+/* ---- Help > Contact / Support ---- */
+function helpContact() {
+  const o = overlay(`<div style="background:#fff;color:#1b2a3d;border:2px solid #3f78bd;border-radius:4px;width:340px;max-width:100%;overflow:hidden;text-align:left">
+    <div style="background:linear-gradient(#3f78bd,#2d5f9f);color:#fff;font-weight:700;padding:8px 12px">Help — Contact / Support</div>
+    <div style="padding:14px 16px;line-height:2">
+      <div>📧 <a href="mailto:nikhil121603@gmail.com">nikhil121603@gmail.com</a></div>
+      <div>📞 <a href="tel:+918975697144">8975697144</a></div>
+    </div>
+    <div style="padding:8px 12px;text-align:right;background:#e8eff8;border-top:1px solid #c9d6e6"><button id="hcX">Close</button></div></div>`);
+  o.querySelector('#hcX').onclick = () => o.remove();
+  o.onclick = e => { if (e.target === o) o.remove(); };
 }
