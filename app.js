@@ -188,8 +188,8 @@ function cmdGo(e) {
   if (t) { e.target.value = ''; show(t); } else toast('No such module found', 1);
 }
 function tfilter(i) {
-  const q = i.value.toUpperCase(), box = i.closest('.alv'), rows = box.querySelectorAll('tbody tr'); let n = 0;
-  rows.forEach(r => { const ok = !q || r.textContent.toUpperCase().includes(q); r.style.display = ok ? '' : 'none'; if (ok) n++; });
+  const box = i.closest('.alv'), q = box.querySelector('.tq').value.toUpperCase(), col = +box.querySelector('.tcol').value, rows = box.querySelectorAll('tbody tr'); let n = 0;
+  rows.forEach(r => { const ok = !q || (col < 0 ? r.textContent : (r.cells[col + 1] || r).textContent).toUpperCase().includes(q); r.style.display = ok ? '' : 'none'; if (ok) n++; });
   box.querySelector('.cnt').textContent = n + ' / ' + rows.length + ' rows';
 }
 function tsort(th) {
@@ -301,7 +301,7 @@ const badge = t => {
   return `<span class="badge b-${c}">${esc(t)}</span>`;
 };
 const table = (h, r) => r.length
-  ? `<div class="alv"><div class="alvbar"><input class="tq" placeholder="🔍 Search in table…" oninput="tfilter(this)"><span class="cnt">${r.length} / ${r.length} rows</span><button class="sm" onclick="tExport(this)">⬇ Excel</button></div><div class="scroll"><table><thead><tr><th>#</th>${h.map(x => `<th onclick="tsort(this)">${x}</th>`).join('')}</tr></thead><tbody>${r.map((c, i) => `<tr><td>${i + 1}</td>${c.map((x, j) => `<td data-label="${esc(String(h[j] ?? '').replace(/<[^>]*>/g, ''))}">${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`
+  ? `<div class="alv"><div class="alvbar"><select class="vsel"><option>Standard</option></select><button class="ib2" title="Export to Excel" onclick="tExport(this)">💾</button><input class="tq" placeholder="Search" oninput="tfilter(this)"><select class="tcol" onchange="tfilter(this)"><option value="-1">All columns</option>${h.map((x, i) => `<option value="${i}">${String(x).replace(/<[^>]*>/g, '')}</option>`).join('')}</select><span class="cnt">${r.length} / ${r.length} rows</span></div><div class="scroll"><table><thead><tr><th>#</th>${h.map(x => `<th onclick="tsort(this)">${x}</th>`).join('')}</tr></thead><tbody>${r.map((c, i) => `<tr><td>${i + 1}</td>${c.map((x, j) => `<td data-label="${esc(String(h[j] ?? '').replace(/<[^>]*>/g, ''))}">${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`
   : '<p class="hint">No entries.</p>';
 const match = (s, q) => !q || [s.so_no, s.item_no, s.mat, s.stkno, s.cust, s.rack, s.d].join(' ').toUpperCase().includes(q.trim().toUpperCase());
 const state = p => !p.approved ? 'Admin approval pending' : p.picked < p.qty ? (p.picker ? 'Picking pending' : 'Assign pending') : p.packed < p.picked ? 'Packing pending' : 'Packed';
@@ -1079,7 +1079,7 @@ async function putRev(id) {
 const _show = show;
 show = function (t) {
   _show(t);
-  try { if (tab !== 'Picking' && PM != null) closePick(); if (tab === 'Picking') pickSwap(); v11Extras(); renderPM(); } catch (e) { console.error(e); }
+  try { if (tab !== 'Picking' && PM != null) closePick(); if (tab === 'Picking') pickSwap(); v11Extras(); renderPM(); sapAfter(); } catch (e) { console.error(e); }
 };
 function v11Extras() {
   const m = PT || $('main'); if (!m || !D || !D.me) return;
@@ -1199,4 +1199,109 @@ async function pickAll() {
   if (!confirm(`Submit picking for ${jobs.length} line(s)? It will be deducted from stock.`)) return;
   let n = 0; for (const j of jobs) { if (await act('w_pick', { p: j.id, p_rack: j.rk, p_qty: j.q }) === null) break; n++; }
   if (n) toast(n + ' line(s) picked');
+}
+
+
+/* ================= v13: SAP-style UI (menu bar, toolbar, tabs, titles, ALV, tiles) — no logic change ================= */
+(function () {
+  const st = document.createElement('style');
+  st.textContent = `
+aside,#menuBtn,#scrim{display:none!important}
+body:not(.nologin):not(.dark){background:#e6edf6}
+body.nologin #sapmenu,body.nologin #tabs,body.nologin .tbx{display:none}
+body:not(.nologin) header .brand,body:not(.nologin) #menuBtn{display:none}
+body:not(.nologin) header{top:26px;height:40px;background:linear-gradient(#fbfdff,#e4edf8);color:var(--txt);border-bottom:1px solid #b7c8de}
+body:not(.nologin) .uchip{background:#fff;border-color:#9fb4cf;color:var(--txt)}
+body:not(.nologin) #who button{background:#fff;border-color:#9fb4cf;color:#1f4e8c}
+#sapmenu{position:sticky;top:0;z-index:8;height:26px;display:flex;align-items:center;gap:2px;padding:0 8px;background:#fff;border-bottom:1px solid #d7e0ec;font-size:13px}
+#sapmenu img{width:20px;height:20px;margin-right:10px;object-fit:contain}
+#sapmenu button{border:0;background:none;padding:2px 11px;margin:0;font-weight:400;min-height:0;border-radius:2px}#sapmenu button:hover{background:#dbeafe;filter:none}
+.tbx{display:flex;align-items:center;gap:6px;margin:0 6px}
+.tc{width:26px;height:26px;min-height:0!important;border-radius:50%;border:0;margin:0;padding:0;color:#fff;font-weight:700;font-size:14px;line-height:26px;text-align:center;box-shadow:0 1px 2px #0004}
+.tc.g{background:#188038}.tc.o{background:#f0a30a}.tc.r{background:#e0692a}.tc.s{background:none;color:#2f5f9e;box-shadow:none;font-size:17px;border-radius:3px}
+.tsep{width:1px;height:22px;background:#b7c8de;margin:0 4px}
+body:not(.nologin) .cmd{flex:0 1 420px;max-width:420px}
+#cmd{border-color:#8fa9cb;border-radius:2px}
+#tabs{position:sticky;top:66px;z-index:7;display:flex;overflow-x:auto;background:linear-gradient(#eaf1fb,#c9daef);border-bottom:2px solid #8fa9cb;padding:0 4px}
+#tabs .tb{display:flex;align-items:center;gap:7px;margin:0;border:0;border-radius:0;border-bottom:3px solid transparent;background:none;padding:9px 16px;font-weight:700;color:#1f3a5e;white-space:nowrap;min-height:0;font-size:14px}
+#tabs .tb:hover{background:#ffffff77;filter:none}#tabs .tb.on{background:linear-gradient(#fff6d6,#f6e2a0);border-bottom-color:#2f6db5}
+#tabs .tb .ic{color:#2f6db5}#tabs .car{font-style:normal;font-size:11px;opacity:.7}
+#tabs em,#dd .nb{background:#d97706;color:#fff;border-radius:9px;font-style:normal;font-size:10.5px;padding:0 6px;line-height:17px}
+#dd{position:fixed;z-index:120;background:#fff;border:1px solid #8fa9cb;box-shadow:0 6px 18px #0004;min-width:190px;animation:cardin .15s both}
+#dd button{display:flex;justify-content:space-between;align-items:center;gap:16px;width:100%;margin:0;border:0;border-radius:0;background:#fff;text-align:left;padding:8px 14px;font-weight:400;min-height:0}#dd button:hover{background:#dbeafe;filter:none}
+.ptitle{margin:-10px -10px 10px;padding:7px 14px;font:italic 700 18px Arial,sans-serif;color:#000;background:linear-gradient(#fff,#eef3fa);border-bottom:1px solid #d7e0ec}
+.panel{border:1px solid #9fb4cf;border-radius:3px}
+.panel>.bar{font-style:italic;font-weight:700;color:#14304f;background:linear-gradient(#fff,#e1ebf7);border-bottom:1px solid #c3d2e5}
+.panel>.bar:before{content:"▣";color:var(--pri);margin-right:9px;font-style:normal}
+th{background:linear-gradient(#eef4fb,#c9d9ee);color:#14304f;border-color:#9fb4cf}
+.scroll{border:1px solid #8fa9cb}
+.alvbar{flex-wrap:wrap;padding:9px 10px;background:#f0f4f9;border:1px solid #cfd9e6;border-bottom:0}
+.alvbar .vsel,.alvbar .tcol{border-radius:16px;font-weight:700;padding:6px 12px;border-color:#8fa9cb}.alvbar .tcol{font-weight:400}
+.alvbar .tq{flex:1;max-width:none;min-width:110px;border-color:#8fa9cb}.ib2{background:none;border:0;font-size:17px;padding:2px 6px;margin:0}
+.tiles .tile{align-items:center;text-align:center;background:#dde5f0;border:1px solid #c7d3e3;border-radius:2px;padding:18px 10px;gap:4px}
+.tiles .tile .ti{display:none}.tiles .tile b{order:-1;margin:0;font-size:32px;color:#1f5ea8}
+.tiles .tile .tn{font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#5b6b80;font-weight:700}
+.tiles .t-amber b{color:#d97706}.tiles .t-orange b{color:#ea580c}.tiles .t-red b{color:#c62828}.tiles .t-violet b{color:#6d28d9}.tiles .t-teal b{color:#0d9488}.tiles .t-pink b{color:#db2777}
+body.dark #sapmenu,body.dark #tabs,body.dark:not(.nologin) header{background:#121c2a;color:var(--txt);border-color:#2a3a50}
+body.dark #tabs .tb{color:#cfe0f5}body.dark #tabs .tb.on{background:#1f3a5e}body.dark #dd,body.dark #dd button{background:#16212f;color:var(--txt)}
+body.dark .ptitle,body.dark .panel>.bar{background:#1b2a3d;color:#e4ebf5}body.dark .tiles .tile{background:#1a2738;border-color:#2a3a50}
+@media(max-width:640px){#sapmenu .mi{display:none}#sapmenu:after{content:"NIRAX EWMS";font-weight:700;color:#1f4e8c}.tbx.tcl,.tbx .opt{display:none}#tabs .tb{padding:9px 11px}.ptitle{font-size:16px}}`;
+  document.head.appendChild(st);
+  const hd = document.querySelector('header'), cmd = hd.querySelector('.cmd');
+  const bar = document.createElement('div'); bar.id = 'sapmenu';
+  bar.innerHTML = '<img src="icon-192.png" alt="N">' + ['Document', 'Edit', 'Goto', 'Settings', 'System', 'Help'].map(n => `<button class="mi" data-dd="${n}" onclick="topMenu(this,'${n}')">${n}</button>`).join('');
+  document.body.insertBefore(bar, hd);
+  const tabs = document.createElement('div'); tabs.id = 'tabs'; hd.after(tabs);
+  const l = document.createElement('div'); l.className = 'tbx tcl'; l.innerHTML = '<button class="tc g" title="Execute command" onclick="cmdGo({key:\'Enter\',target:$(\'cmd\')})">✔</button>';
+  hd.insertBefore(l, cmd);
+  const r = document.createElement('div'); r.className = 'tbx';
+  r.innerHTML = '<button class="tc g" title="Back" onclick="tabBack()">←</button><button class="tc o" title="Home" onclick="show(\'Home\')">↑</button><button class="tc r" title="Close / cancel" onclick="tabCancel()">✖</button><span class="tsep opt"></span><button class="tc s opt" title="Print" onclick="window.print()">🖨</button><button class="tc s opt" title="Find" onclick="tabFind()">🔍</button>';
+  hd.insertBefore(r, hd.querySelector('#who'));
+})();
+
+const TABS = [['Home', null], ['Inbound', ['Inbound', 'Putaway']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing', 'Short Close']], ['Stock', ['Stock']], ['Reports & Logs', ['Reports', 'Recycle Bin']], ['Admin', ['Approvals', 'Users']]];
+const TGI = { 'Home': 'Home', 'Inbound': 'Inbound', 'Outbound': 'Packing', 'Stock': 'Stock', 'Reports & Logs': 'Reports', 'Admin': 'Users' };
+const TITLE = { 'Home': 'Dashboard', 'Inbound': 'Goods Receipt (Inbound)', 'Putaway': 'Putaway Confirmation', 'Stock': 'Stock Overview', 'Sales Order': 'Create Sales Order', 'Assign': 'Assign Picker', 'Picking': 'Pick & Confirm', 'Packing': 'Packing', 'Short Close': 'Short Close', 'Approvals': 'Approval Worklist', 'Recycle Bin': 'Recycle Bin', 'Reports': 'Reports & Logs', 'Users': 'Users & Permissions' };
+const tabHist = [];
+function pendCounts() {
+  return { 'Putaway': D.stock.filter(s => !s.rack).length, 'Assign': D.picks.filter(p => p.picked < p.qty && !p.picker).length,
+    'Picking': D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id).length, 'Packing': D.picks.filter(p => p.packed < p.picked).length,
+    'Short Close': D.sc.filter(s => s.status !== 'done').length, 'Approvals': D.dels.filter(d => d.status === 'pending').length };
+}
+function ddClose() { const d = $('dd'); if (d) d.remove(); }
+function ddOpen(anchor, key, items) {
+  const was = $('dd') && $('dd').dataset.k === key; ddClose(); if (was) return;
+  const d = document.createElement('div'); d.id = 'dd'; d.dataset.k = key;
+  items.forEach(([label, fn, n]) => { const b = document.createElement('button'); b.innerHTML = `<span>${label}</span>${n ? `<span class="nb">${n}</span>` : ''}`; b.onclick = () => { ddClose(); fn(); }; d.appendChild(b); });
+  document.body.appendChild(d); const rc = anchor.getBoundingClientRect();
+  d.style.left = Math.max(2, Math.min(rc.left, innerWidth - d.offsetWidth - 4)) + 'px'; d.style.top = rc.bottom + 'px';
+}
+document.addEventListener('click', e => { if (!e.target.closest('[data-dd]')) ddClose(); });
+function tabDD(el, i) { const c = pendCounts(), vis = TABS[i][1].filter(can); ddOpen(el, 'g' + i, vis.map(x => [ico(x, 16) + ' ' + x, () => show(x), c[x]])); }
+function topMenu(el, n) {
+  if (!D || !D.me) return;
+  const M = {
+    Document: [['Refresh', () => load()], ['Print', () => window.print()], ...(isBoss() ? [['Backup (Excel)', () => backup()]] : [])],
+    Edit: [['Search', () => tabFind()]],
+    Goto: Object.keys(ICON).filter(can).map(x => [x, () => show(x)]),
+    Settings: [['Dark / Light mode', () => toggleDark()], ['Change password', () => password()]],
+    System: [['Log off', () => logout()]],
+    Help: [['About NIRAX EWMS', () => toast('NIRAX EWMS • Client 100 • Warehouse Management')]]
+  };
+  ddOpen(el, n, M[n] || []);
+}
+function tabBack() { tabHist.pop(); const p = tabHist.pop(); show(p || 'Home'); }
+function tabCancel() { if (PM != null) closePick(); else show('Home'); }
+function tabFind() { const q = document.querySelector('#main .tq, #main .search') || $('cmd'); if (q) { q.scrollIntoView({ block: 'center' }); q.focus(); } }
+function sapAfter() {
+  if (!D || !D.me) return;
+  const m = PT || $('main'); if (!m) return;
+  if (!PT && tabHist[tabHist.length - 1] !== tab) { tabHist.push(tab); if (tabHist.length > 30) tabHist.shift(); }
+  m.insertAdjacentHTML('afterbegin', `<h2 class="ptitle">${esc(TITLE[tab] || tab)}</h2>`);
+  const el = $('tabs'), c = pendCounts();
+  el.innerHTML = TABS.map(([g, items], i) => {
+    const vis = (items || [g]).filter(can); if (!vis.length) return '';
+    const direct = vis.length === 1, n = vis.reduce((a, x) => a + (c[x] || 0), 0);
+    return `<button class="tb${vis.includes(tab) ? ' on' : ''}" data-dd="g${i}" onclick="${direct ? `show('${vis[0]}')` : `tabDD(this,${i})`}">${ico(TGI[g], 16)}<span>${g}</span>${direct ? '' : '<i class="car">▾</i>'}${n ? `<em>${n}</em>` : ''}</button>`;
+  }).join('');
 }
