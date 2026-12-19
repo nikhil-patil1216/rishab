@@ -7,6 +7,7 @@
    - Short close module (entry -> assign -> pick -> wapas putaway)
    - Inbound: SO/Item se YA Material se (scan option)
    - 1 user = 1 device login
+   - v4: Recycle Bin (delete = bin mein safe, restore), confirm dialogs, reason zaroori, Excel backup, unsaved-form warning
    - v3: button permissions, stock edit, partial pick (approval), pick back, pick reverse (approval), SO delete only before assign
    ============================================================ */
 const LIBS = { xlsx: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', qr: 'https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js' };
@@ -21,8 +22,8 @@ let PT = null, soft = false;
 let D, tab = 'Home', scanner, liveCh, liveTO, myTag, claimed = false;
 let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', scQ = '', pwQ = '';
 
-const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', 'Short Close':'🔁', Approvals:'✅', Reports:'📊', Users:'👥' };
-const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Short Close','Approvals','Reports'];
+const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', 'Short Close':'🔁', Approvals:'✅', 'Recycle Bin':'♻️', Reports:'📊', Users:'👥' };
+const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Short Close','Approvals','Recycle Bin','Reports'];
 
 const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
 const isBoss = () => ['admin','superadmin','store'].includes(D.me.role);
@@ -54,6 +55,7 @@ async function load() {
   D.so = Array.isArray(D.so) ? D.so : [];
   D.picks = Array.isArray(D.picks) ? D.picks : [];
   D.log = Array.isArray(D.log) ? D.log : [];
+  D.trash = Array.isArray(D.trash) ? D.trash : [];
   if (!Array.isArray(D.me.perms)) D.me.perms = [];
   try { localStorage.setItem('ewms_c', JSON.stringify({ uid: session.user.id, d: { ...D, log: D.log.slice(0, 200) } })); } catch (e) {}
 
@@ -162,6 +164,7 @@ async function password() {
 }
 const inflight = new Set();
 async function act(fn, args) {
+  if (!navigator.onLine) { toast('Internet nahi hai — connection check karke dobara try karo', 1); return null; }
   const k = fn + JSON.stringify(args);
   if (inflight.has(k)) return null;                 // double tap / double click ignore
   inflight.add(k);
@@ -324,7 +327,7 @@ function show(t) {
     const rows = D.picks.filter(p => p.packed < p.picked);
     m.innerHTML = panel(`Packing (${rows.length})`,
       table(['SO/Item', 'Qty', 'Packed', 'Del'], rows.map(p => [key(p), p.picked - p.packed,
-        `<button class="primary sm" onclick="act('w_pack',{p:${p.id}})">📦 Packed</button>`, delBtn('pick', p.id)])));
+        `<button class="primary sm" onclick="packIt(${p.id})">📦 Packed</button>`, delBtn('pick', p.id)])));
   }
 
   else if (tab === 'Short Close') {
@@ -355,18 +358,25 @@ function show(t) {
     const pend = D.dels.filter(d => d.status === 'pending'), done = D.dels.filter(d => d.status !== 'pending');
     m.innerHTML = panel(`Approvals (${pend.length})`, pend.length
       ? table(['Type', 'Entry', 'Note', 'Requested by', 'Date', 'Action'], pend.map(d => [badge(kindName(d)), esc(d.info), esc(d.note || '—'), esc(d.by_uid), fmtT(d.at),
-        `<span class="ib"><button class="primary sm" onclick="act('w_del_act',{p:${d.id},p_ok:true})">✅ Approve</button><button class="danger sm" onclick="act('w_del_act',{p:${d.id},p_ok:false})">❌ Reject</button></span>`]))
+        `<span class="ib"><button class="primary sm" onclick="decide(${d.id},true)">✅ Approve</button><button class="danger sm" onclick="decide(${d.id},false)">❌ Reject</button></span>`]))
       : '<p class="hint">Koi pending request nahi. Delete, Partial pick aur Pick reverse — teeno approve hone ke baad hi apply hote hain.</p>')
       + panel(`Approval history (${done.length})`,
         table(['Type', 'Entry', 'Note', 'By', 'Status', 'Date'],
           done.map(d => [badge(kindName(d)), esc(d.info), esc(d.note || '—'), esc(d.by_uid), badge(d.status === 'done' ? (d.kind && d.kind !== 'delete' ? 'Approved' : 'Deleted') : 'Rejected'), fmtT(d.act_at || d.at)])));
   }
 
+  else if (tab === 'Recycle Bin') {
+    m.innerHTML = panel(`Recycle Bin (${D.trash.length})`,
+      `<p class="hint" style="margin:0 0 8px">Approve hone ke baad delete hui entries yahan safe rehti hain — ye kabhi apne aap saaf nahi hoti. Galti se delete hui ho to ♻ Restore dabao.</p>`
+      + table(['Date', 'Entry', 'Reason', 'Requested by', 'Deleted by', 'Status', 'Restore'], D.trash.map(t => [fmtT(t.at), esc(t.info), esc(t.note || '—'), esc(t.req_by), esc(t.del_by),
+        badge(t.restored ? 'Restored' : 'In bin'), t.restored ? fmtT(t.restored_at) : `<button class="primary sm" onclick="restoreBin(${t.id})">♻ Restore</button>`])));
+  }
+
   else if (tab === 'Reports') {
     m.innerHTML = panel('Date wise report', `
       <div class="ib">From <input id="f" type="date" onchange="report()"> To <input id="to" type="date" onchange="report()">
         <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>SHORTCLOSE</option><option>SC ASSIGN</option><option>SC PICK</option><option>SC PUTAWAY</option><option>PICK PARTIAL</option><option>PICK BACK</option><option>PICK REVERSE</option><option>STOCK EDIT</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
-        <button class="primary" onclick="save({Data:rep},'report')">📊 Excel download</button></div>
+        <button class="primary" onclick="save({Data:rep},'report')">📊 Excel download</button>${isAdmin() ? '<button onclick="backup()">💾 Full backup (Excel)</button>' : ''}</div>
       <div id="out"></div>`);
     report();
   }
@@ -422,6 +432,8 @@ async function saveSheet() {
       ? { so: $('s' + i).value.trim(), item: $('i' + i).value.trim(), qty: +$('c' + i).value, rack: ($('x' + i) || {}).value || '' }
       : { mat: $('m' + i).value.trim(), stkno: $('t' + i).value.trim(), qty: +$('n' + i).value, rack: ($('x' + i) || {}).value || '' });
   if (!p.length) return toast('Kam se kam ek poora row bharo', 1);
+  const big = p.find(x => x.qty >= 5000);
+  if (big && !confirm(`Qty ${big.qty} bahut badi hai — pakka sahi hai?`)) return;
   const c = await act('w_receive', { p });
   if (c !== null) c > 0 ? toast(c + ' entry save ho gayi') : toast('Kuch save nahi hua — qty 0 se zyada rakho', 1);
 }
@@ -442,11 +454,39 @@ async function scPick(id) {
   if (c !== null) toast('Short close pick ho gaya — qty Stock mein (Putaway pending) dikh rahi hai, ab putaway karo');
 }
 
+/* ---------------- confirm wale actions ---------------- */
+async function decide(id, ok) {
+  if (!confirm(ok ? 'Approve karun? Delete / Partial / Reverse turant apply ho jayega.' : 'Ye request reject karun?')) return;
+  if (await act('w_del_act', { p: id, p_ok: ok }) !== null) toast(ok ? 'Approve ho gaya' : 'Reject ho gaya');
+}
+async function packIt(id) {
+  if (!confirm('Packed mark karun? (Packing ke baad pick reverse nahi hoga)')) return;
+  await act('w_pack', { p: id });
+}
+async function restoreBin(id) {
+  if (!confirm('Ye entry Recycle Bin se wapas restore karun?')) return;
+  if (await act('w_restore', { p: id }) !== null) toast('Entry restore ho gayi');
+}
+function backup() {
+  if (!confirm('Poore data ka Excel backup download karun?')) return;
+  const pk = (rows, cols) => [cols, ...rows.map(r => cols.map(c => r[c] ?? ''))];
+  save({
+    'Stock': pk(D.stock, ['id', 'so_no', 'item_no', 'mat', 'stkno', 'qty', 'bal', 'rack', 'd']),
+    'Sales Order': pk(D.so, ['id', 'so_no', 'item_no', 'need', 'd']),
+    'Picks': pk(D.picks, ['id', 'so_id', 'so_no', 'item_no', 'qty', 'picked', 'packed', 'approved', 'picker', 'rack']),
+    'Short Close': pk(D.sc, ['id', 'so_no', 'item_no', 'cust', 'qty', 'picked', 'status', 'rack', 'put_rack', 'picker', 'd']),
+    'Approvals': pk(D.dels, ['id', 'kind', 'tab', 'info', 'note', 'status', 'by_uid', 'at', 'act_at']),
+    'Recycle Bin': pk(D.trash, ['id', 'tab', 'info', 'note', 'req_by', 'del_by', 'at', 'restored']),
+    'Log': pk(D.log, ['id', 'd', 'at', 'action', 'so_no', 'item_no', 'qty', 'rack', 'uid'])
+  }, 'nirax_backup_' + new Date().toISOString().slice(0, 10));
+}
+
 /* ---------------- picking: full / partial / back / reverse ---------------- */
 async function pickFull(id, pending) {
   const q = +$('n' + id).value;
   if (!(q > 0)) return toast('Qty likho', 1);
   if (q !== pending) return toast(`Full submit ke liye qty ${pending} chahiye — kam pick hui to ◐ Partial dabao`, 1);
+  if (!confirm(`${q} qty pick submit karun? Stock balance se kat jayegi.`)) return;
   await act('w_pick', { p: id, p_rack: $('k' + id).value, p_qty: q });
 }
 async function pickPartial(id, pending) {
@@ -462,8 +502,9 @@ async function pickBack(id) {
   if (await act('w_pick_back', { p: id }) !== null) toast('Task wapas Assign pending mein gaya');
 }
 async function pickReverse(id) {
-  const note = prompt('Pick reverse karne ka reason likho:');
+  const note = prompt('Pick reverse karne ka reason likho (zaroori):');
   if (note === null) return;
+  if (!note.trim()) return toast('Reason likhna zaroori hai', 1);
   if (await act('w_req', { p: { kind: 'reverse', tab: 'pick', id, note } }) !== null)
     toast('Reverse request approval ke liye bheji — approve hone par Assign pending mein jayegi');
 }
@@ -474,14 +515,16 @@ async function stockEdit(id) {
   const q = prompt(`Received qty (abhi ${s.qty}, balance ${s.bal}):`, s.qty); if (q === null) return;
   if (!(+q >= 0) || q.trim() === '') return toast('Qty sahi likho', 1);
   const r = prompt('Rack (khali chhodo = Putaway pending):', s.rack || ''); if (r === null) return;
-  const note = prompt('Edit ka reason:'); if (note === null) return;
+  const note = prompt('Edit ka reason (zaroori):'); if (note === null) return;
+  if (!note.trim()) return toast('Reason likhna zaroori hai', 1);
   if (await act('w_stock_edit', { p: { id, qty: +q, rack: r.trim(), note } }) !== null) toast('Stock edit ho gaya');
 }
 
 /* ---------------- delete request (approval ke saath) ---------------- */
 async function delReq(t, id) {
-  const note = prompt('Delete request — reason likho:');
+  const note = prompt('Delete request — reason likho (zaroori):');
   if (note === null) return;
+  if (!note.trim()) return toast('Reason likhna zaroori hai', 1);
   if (await act('w_del_req', { p: { tab: t, id, note } }) !== null) toast('Delete request bheji — admin approval ke baad delete hoga');
 }
 
@@ -576,5 +619,9 @@ function toast(msg, bad) {
   setTimeout(() => t.remove(), 3600);
 }
 
+window.addEventListener('beforeunload', e => {          // bhari hui entry form ke saath page band/refresh na ho
+  const sh = $('sheet');
+  if (sh && [...sh.querySelectorAll('input')].some(x => x.value)) { e.preventDefault(); e.returnValue = ''; }
+});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 load();
