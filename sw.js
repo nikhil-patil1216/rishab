@@ -1,5 +1,5 @@
-/* NIRAX EWMS v7 — fast: show cache first, update in background (stale-while-revalidate) */
-const CACHE = 'ewms-v7';
+/* NIRAX EWMS v8 — fast: show cache first, update in background (stale-while-revalidate) */
+const CACHE = 'ewms-v8';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())

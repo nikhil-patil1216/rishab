@@ -6,7 +6,7 @@
    - Delete with approval (everywhere)
    - Short Close module (entry -> assign -> pick -> putaway back)
    - Inbound: by SO/Item OR by Material (scan option), optional Customer name
-   - 1 user = 1 device login
+   - 1 user = 1 device login (v8: second device is refused, first device is never kicked)
    - v7: whole UI in simple English, customer name (optional) in Inbound / Stock / Sales Order,
          fixed: a new row was being added automatically on live refresh
    ============================================================ */
@@ -90,17 +90,19 @@ async function load() {
   mergeCust(cu);
   try { localStorage.setItem('ewms_c', JSON.stringify({ uid: session.user.id, d: { ...D, log: D.log.slice(0, 200) } })); } catch (e) {}
 
-  // 1 user = 1 device: register this device tag (a new login kicks the old device)
+  // 1 user = 1 device: the FIRST device keeps the login, a second device is refused (nobody gets kicked)
   myTag = localStorage.getItem('ewms_dev');
   if (!myTag) {
     myTag = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Date.now() + Math.random().toString(36).slice(2);
     localStorage.setItem('ewms_dev', myTag);
   }
-  if (D.me.sess !== myTag && !claimed) {          // this device takes over the login (wait for it, so the next refresh never kicks ourselves)
-    claimed = true;
-    const r = await db.rpc('w_online', { p: myTag });
-    if (r.error) claimed = false; else D.me.sess = myTag;
-  } else if (D.me.sess && D.me.sess !== myTag) return kick();
+  if (!claimed) {
+    const r = await db.rpc('w_claim', { p: myTag });
+    if (r.error) toast('⚠ Run the new session SQL in Supabase (w_claim) — device lock is not active', 1);
+    else if (r.data === 'busy') return busy();
+    else claimed = true;
+  }
+  startBeat();
 
   goLive();
   if (soft) { soft = false; softPaint(); } else show(tab);
@@ -108,9 +110,25 @@ async function load() {
 }
 
 async function kick() {
-  toast('This user ID has logged in on another device — one user, one device', 1);
-  try { await db.auth.signOut({ scope: 'local' }); } catch (e) {}   // local only: a global sign-out would also log out the NEW device
+  toast('Your user record was removed — please contact the admin', 1);
+  try { await db.auth.signOut({ scope: 'local' }); } catch (e) {}
   setTimeout(() => location.reload(), 900);
+}
+// this user is already logged in on another device -> the NEW device is refused, the old one stays logged in
+async function busy() {
+  localStorage.removeItem('ewms_c'); claimed = false;
+  try { await db.auth.signOut({ scope: 'local' }); } catch (e) {}   // local only: never touches the other device
+  loginScreen('This user ID is already logged in on another device. Log out there first (or wait ~3 minutes after closing it), then try again.');
+  toast('Already logged in on another device', 1);
+}
+let beatT;
+function startBeat() {
+  if (beatT) return;
+  beatT = setInterval(async () => {
+    if (!D || !D.me || !claimed || document.hidden) return;
+    const r = await db.rpc('w_claim', { p: myTag });
+    if (!r.error && r.data === 'busy') { clearInterval(beatT); beatT = null; busy(); }
+  }, 30000);
 }
 
 function setStatus(ok){ const d=$('dot'),t=$('st'); if(d){ d.className=ok?'':'off'; t.textContent=ok?'Live • Ready':'Offline — reconnecting…'; } }
@@ -131,7 +149,6 @@ function onChange(t, x) {
   if (!D) return;
   if (t === 'users' && x.eventType === 'DELETE' && x.old && x.old.id === D.me.id) return kick();
   if (t === 'users' && x.new && x.new.id === D.me.id) {
-    if (x.new.sess && x.new.sess !== myTag) return kick();
     if (x.new.role !== D.me.role || JSON.stringify(x.new.perms) !== JSON.stringify(D.me.perms)) return load();
   }
   const arr = D[t]; if (!Array.isArray(arr)) return;
@@ -191,7 +208,10 @@ async function login() {
   const { error } = await db.auth.signInWithPassword({ email: mail($('u').value), password: $('p').value });
   if (error) toast(error.message, 1); else { claimed = false; load(); }
 }
-async function logout() { localStorage.removeItem('ewms_c'); await db.auth.signOut({ scope: 'local' }); location.reload(); }
+async function logout() {
+  try { await db.rpc('w_release', { p: myTag || localStorage.getItem('ewms_dev') }); } catch (e) {}   // free this user for other devices
+  localStorage.removeItem('ewms_c'); await db.auth.signOut({ scope: 'local' }); location.reload();
+}
 async function password() {
   const p = prompt('New password (at least 8 characters)');
   if (!p) return;
@@ -212,8 +232,9 @@ async function act(fn, args) {
     return data ?? true;
   } finally { inflight.delete(k); }
 }
-function loginScreen() {
+function loginScreen(msg) {
   D = null; tab = 'Home'; claimed = false;
+  if (beatT) { clearInterval(beatT); beatT = null; }
   if (liveCh) { try { liveCh.unsubscribe(); } catch (e) {} liveCh = null; }
   $('who').innerHTML = ''; $('nav').innerHTML = ''; document.body.classList.add('nologin');
   $('main').innerHTML = `<div class="login-wrap"><div class="login-card">
@@ -223,7 +244,7 @@ function loginScreen() {
     <label>User<input id="u" autocomplete="username"></label>
     <label>Password<input id="p" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></label>
     <button class="primary" style="margin:8px 0 0 90px" onclick="login()">✔ Log On</button>
-    <p class="hint">No account? Ask your admin to create one.</p></div></div></div>`;
+    ${msg ? `<p class="hint" style="color:var(--red);font-weight:700">${esc(msg)}</p>` : ''}<p class="hint">No account? Ask your admin to create one.</p></div></div></div>`;
 }
 
 /* ---------------- small helpers ---------------- */
