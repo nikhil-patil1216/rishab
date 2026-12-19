@@ -6,6 +6,7 @@
    - Delete with approval (everywhere)
    - Short Close module (entry -> assign -> pick -> putaway back)
    - Inbound: by SO/Item OR by Material (scan option), optional Customer name
+   - v9: Picking capped to stock (short pick keeps the rest pending), Putaway qty (partial putaway), Partial option removed, Back = Unassign
    - 1 user = 1 device login (v8: second device is refused, first device is never kicked)
    - v7: whole UI in simple English, customer name (optional) in Inbound / Stock / Sales Order,
          fixed: a new row was being added automatically on live refresh
@@ -260,16 +261,19 @@ const rackInfo = p => {   // rack names only (no qty)
   if (!put.length) return badge('Putaway pending');
   return [...new Set(put.map(s => s.rack))].map(r => `<b>${esc(r)}</b>`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
 };
+const inPutaway = p => D.stock.some(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && !s.rack);
 // stock picture for one pick task: SO qty, stock found (in racks), and what is locked by other tasks of the same SO/item
 function pickStock(p) {
   const so = D.so.find(o => o.id === p.so_id);
-  const found = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).reduce((a, s) => a + s.bal, 0);
+  const rows = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0);
+  const racked = rows.filter(s => s.rack).reduce((a, s) => a + s.bal, 0), inPut = rows.filter(s => !s.rack).reduce((a, s) => a + s.bal, 0);
+  const found = racked + inPut;   // putaway stock is only pickable once the task is approved (task is listed in Picking only after approval)
   const lock = [];
   D.picks.filter(x => x.id !== p.id && x.so_no === p.so_no && x.item_no === p.item_no && x.picked < x.qty)
     .forEach(x => lock.push(`Pick task (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - x.picked}`));
   D.sc.filter(x => x.so_no === p.so_no && x.item_no === p.item_no && x.status !== 'done' && x.status !== 'picked')
     .forEach(x => lock.push(`Short close (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - (x.picked || 0)}`));
-  return { soQty: so ? so.need : p.qty, found, lock: lock.length ? lock.join('<br>') : '—' };
+  return { soQty: so ? so.need : p.qty, found, racked, inPut, lock: lock.length ? lock.join('<br>') : '—' };
 }
 const delBtn = (t, id) => !canDo(tab + ':Delete') ? '' : `<button class="sm danger" title="Delete request (needs approval)" onclick="delReq('${t}',${id})">${ico('trash', 14)}</button>`;
 const uname = id => { const u = (D.users || []).find(x => x.id === id); return u ? esc(u.uid) : '—'; };
@@ -396,9 +400,12 @@ function show(t) {
     const rows = D.stock.filter(s => !s.rack && match(s, pwQ));
     m.innerHTML = panel(`Putaway (${rows.length})`, `
       <input id="spsq" class="search" placeholder="🔍 Search — SO / item / material / stock no / customer" value="${esc(pwQ)}" oninput="setQ(this,'pw')">
-      ${table(['Item', 'Customer', 'Qty', 'Date', 'Rack', 'Del'], rows.map(s => [key(s), cust(s), s.bal, s.d,
-        `<span class="ib"><input id="r${s.id}" placeholder="Rack">${cam('r' + s.id)}<button class="primary sm" onclick="act('w_putaway',{p:${s.id},p_rack:$('r${s.id}').value})">📥 Putaway</button></span>`,
-        delBtn('stock', s.id)]))}`);
+      ${table(['Item', 'Customer', 'Pending qty', 'Already in racks', 'Date', 'Putaway qty + rack', 'Del'], rows.map(s => {
+        const same = x => s.so_no ? (x.so_no === s.so_no && x.item_no === s.item_no) : (x.mat === s.mat && x.stkno === s.stkno);
+        const inRack = D.stock.filter(x => x.id !== s.id && x.rack && x.bal > 0 && same(x)).reduce((a, x) => a + x.bal, 0);
+        return [key(s), cust(s), s.bal, inRack, s.d,
+        `<span class="ib"><input id="pq${s.id}" type="number" min="1" max="${s.bal}" value="${s.bal}" style="width:80px" title="Qty to put away" oninput="pwHint(${s.id},${s.bal})"><input id="r${s.id}" placeholder="Rack">${cam('r' + s.id)}<button class="primary sm" onclick="pwSubmit(${s.id},${s.bal})">📥 Putaway</button><span id="pwh${s.id}" class="hint" style="margin:0"></span></span>`,
+        delBtn('stock', s.id)]; }))}`);
   }
 
   else if (tab === 'Sales Order') {
@@ -417,7 +424,7 @@ function show(t) {
     const pickers = D.users.filter(u => u.role !== 'pending');
     const rows = D.picks.filter(p => p.picked < p.qty);
     m.innerHTML = panel(`Assign / approve picker (${rows.length})`,
-      table(['SO/Item', 'Qty', 'Rack', 'Status', 'Assigned to', 'Assign', 'Del'], rows.map(p => [key(p), p.qty, rackInfo(p), badge(state(p)), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
+      table(['SO/Item', 'Qty', 'Picked', 'Pending', 'Rack', 'Status', 'Assigned to', 'Assign', 'Del'], rows.map(p => [key(p), p.qty, p.picked, p.qty - p.picked, rackInfo(p), badge(state(p)) + (!p.approved && inPutaway(p) ? ' ' + badge('Putaway stock — approval needed') : ''), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
         `<select onchange="act('w_assign',{p:${p.id},p_user:this.value})"><option value="" disabled selected>${p.approved ? 'Choose picker' : 'Approve + assign'}</option>${pickers.map(u => `<option value="${u.id}" ${u.id === p.picker ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>`,
         delBtn('pick', p.id)])));
   }
@@ -426,13 +433,13 @@ function show(t) {
     const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id);
     const done = D.picks.filter(p => p.picked > 0 && !p.packed && (p.picker === D.me.id || isBoss()));
     m.innerHTML = panel(`Picking (${rows.length})`,
-      table(['SO/Item', 'Rack', 'SO qty', 'Stock found', 'Locked in other tasks', 'Pending', 'Confirm', 'Del'], rows.map(p => {
-        const st = pickStock(p), pend = p.qty - p.picked;
-        return [key(p), rackInfo(p), st.soQty, st.found, st.lock, pend,
-        `<span class="ib"><input id="k${p.id}" placeholder="Scan rack">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" value="${pend}" style="width:80px" oninput="pickHint(${p.id},${pend})">
-          <button id="pb${p.id}" class="primary sm" onclick="pickSubmit(${p.id},${pend})">${st.found < pend ? '◐ Submit (short)' : '✔ Submit'}</button>
-          <span id="ph${p.id}" class="hint" style="margin:0">${st.found < pend ? `Stock found is only ${st.found} — enter what you picked` : ''}</span>
-          ${canDo('Picking:Back') ? `<button class="sm" title="Move the task back to Assign pending" onclick="pickBack(${p.id})">↩ Back</button>` : ''}</span>`,
+      table(['SO/Item', 'Rack', 'SO qty', 'Stock found', 'Locked in other tasks', 'Picked', 'Pending', 'Confirm', 'Del'], rows.map(p => {
+        const st = pickStock(p), pend = p.qty - p.picked, mx = Math.min(pend, st.found);
+        return [key(p), rackInfo(p), st.soQty, st.found + (st.inPut ? ` <small>(${st.inPut} in putaway)</small>` : ''), st.lock, p.picked, pend,
+        `<span class="ib"><input id="k${p.id}" placeholder="Scan rack">${cam('k' + p.id)}<input id="n${p.id}" type="number" min="1" max="${mx}" placeholder="Qty" value="${mx > 0 ? mx : ''}" style="width:80px" ${mx > 0 ? '' : 'disabled'} oninput="pickHint(${p.id},${pend},${mx})">
+          <button id="pb${p.id}" class="primary sm" ${mx > 0 ? '' : 'disabled'} onclick="pickSubmit(${p.id},${pend},${mx})">${mx < pend ? '◐ Submit (short)' : '✔ Submit'}</button>
+          <span id="ph${p.id}" class="hint" style="margin:0">${mx <= 0 ? 'No stock — nothing can be picked yet' : mx < pend ? `Stock is only ${st.found} — max ${mx} can be picked, ${pend - mx} stays pending` : ''}</span>
+          ${canDo('Picking:Back') ? `<button class="sm" title="Unassign — the task goes back to Assign pending" onclick="pickBack(${p.id})">↩ Unassign</button>` : ''}</span>`,
         delBtn('pick', p.id)]; })))
       + (canDo('Picking:Reverse') ? panel(`Picked — reverse (needs approval) (${done.length})`,
         table(['SO/Item', 'Picked', 'Rack', 'Picker', 'Reverse'], done.map(p => [key(p), p.picked, esc(p.rack || '—'), p.picker ? uname(p.picker) : '—',
@@ -476,7 +483,7 @@ function show(t) {
     m.innerHTML = panel(`Approvals (${pend.length})`, pend.length
       ? table(['Type', 'Entry', 'Note', 'Requested by', 'Date', 'Action'], pend.map(d => [badge(kindName(d)), esc(d.info), esc(d.note || '—'), esc(d.by_uid), fmtT(d.at),
         `<span class="ib"><button class="primary sm" onclick="decide(${d.id},true)">✅ Approve</button><button class="danger sm" onclick="decide(${d.id},false)">❌ Reject</button></span>`]))
-      : '<p class="hint">No pending requests. Delete, Partial pick and Pick reverse are applied only after approval.</p>')
+      : '<p class="hint">No pending requests. Delete and Pick reverse are applied only after approval.</p>')
       + panel(`Approval history (${done.length})`,
         table(['Type', 'Entry', 'Note', 'By', 'Status', 'Date'],
           done.map(d => [badge(kindName(d)), esc(d.info), esc(d.note || '—'), esc(d.by_uid), badge(d.status === 'done' ? (d.kind && d.kind !== 'delete' ? 'Approved' : 'Deleted') : 'Rejected'), fmtT(d.act_at || d.at)])));
@@ -707,7 +714,7 @@ async function scPick(id) {
 
 /* ---------------- actions with confirmation ---------------- */
 async function decide(id, ok) {
-  if (!confirm(ok ? 'Approve this request? Delete / Partial / Reverse will be applied immediately.' : 'Reject this request?')) return;
+  if (!confirm(ok ? 'Approve this request? Delete / Reverse will be applied immediately.' : 'Reject this request?')) return;
   if (await act('w_del_act', { p: id, p_ok: ok }) !== null) toast(ok ? 'Approved' : 'Rejected');
 }
 async function packIt(id) {
@@ -732,28 +739,45 @@ function backup() {
   }, 'nirax_backup_' + new Date().toISOString().slice(0, 10));
 }
 
-/* ---------------- picking: full / partial / back / reverse ---------------- */
-// Submit works for full AND short picks: the picked qty is saved immediately and the rest stays pending for the same picker
-async function pickSubmit(id, pending) {
+/* ---------------- picking: submit (full or short) / unassign / reverse ---------------- */
+// Submit picks exactly the qty typed (never more than pending, never more than stock). Equal to pending = pick done; less = the rest stays pending.
+async function pickSubmit(id, pending, max) {
   const q = +$('n' + id).value;
   if (!(q > 0)) return toast('Enter the qty', 1);
   if (q > pending) return toast(`Qty cannot be more than pending (${pending})`, 1);
+  if (q > max) return toast(`Only ${max} available in stock — you cannot pick more`, 1);
   const msg = q === pending
     ? `Submit ${q} qty as picked? It will be deducted from the stock balance.`
     : `Submit ${q} of ${pending}? The remaining ${pending - q} will stay pending in your Picking list.`;
   if (!confirm(msg)) return;
   const c = await act('w_pick', { p: id, p_rack: $('k' + id).value, p_qty: q });
-  if (c !== null && q < pending) toast(`${q} picked — ${pending - q} still pending`);
+  if (c !== null) toast(q < pending ? `${q} picked — ${pending - q} still pending` : `${q} picked — pick done`);
 }
-// shows "short" label while the picker types a qty smaller than pending
-function pickHint(id, pending) {
-  const q = +$('n' + id).value, short = q > 0 && q < pending, h = $('ph' + id), b = $('pb' + id);
-  if (h) h.textContent = short ? `Short ${pending - q} — stays pending` : '';
-  if (b) b.textContent = short ? '◐ Submit (short)' : '✔ Submit';
+// live hint while the picker types a qty
+function pickHint(id, pending, max) {
+  const q = +$('n' + id).value, h = $('ph' + id), b = $('pb' + id);
+  const over = q > max, short = q > 0 && q < pending;
+  if (h) h.textContent = over ? `Only ${max} available — cannot pick more` : short ? `Short ${pending - q} — stays pending` : '';
+  if (h) h.style.color = over ? 'var(--red)' : '';
+  if (b) { b.textContent = short ? '◐ Submit (short)' : '✔ Submit'; b.disabled = over || !(q > 0); }
 }
 async function pickBack(id) {
-  if (!confirm('Send this task back to Assign pending? (The remaining picking will be done later)')) return;
-  if (await act('w_pick_back', { p: id }) !== null) toast('Task moved back to Assign pending');
+  if (!confirm('Unassign this task? It goes back to Assign pending (the remaining picking will be done later).')) return;
+  if (await act('w_pick_back', { p: id }) !== null) toast('Task unassigned — back in Assign pending');
+}
+// ---- putaway: put away all or only a part of the qty
+function pwHint(id, bal) {
+  const q = +$('pq' + id).value, h = $('pwh' + id);
+  if (h) { h.textContent = q > bal ? `Only ${bal} pending — cannot put away more` : q > 0 && q < bal ? `${bal - q} will stay pending` : ''; h.style.color = q > bal ? 'var(--red)' : ''; }
+}
+async function pwSubmit(id, bal) {
+  const q = +$('pq' + id).value, r = $('r' + id).value.trim();
+  if (!(q > 0)) return toast('Enter the putaway qty', 1);
+  if (q > bal) return toast(`Putaway qty cannot be more than pending (${bal})`, 1);
+  if (!r) return toast('Enter / scan the rack', 1);
+  if (q < bal && !confirm(`Put away ${q} of ${bal} in rack ${r}? The remaining ${bal - q} will stay pending in Putaway.`)) return;
+  const c = await act('w_putaway_q', { p: id, p_rack: r, p_qty: q });
+  if (c !== null) toast(q < bal ? `${q} put away — ${bal - q} still pending` : 'Putaway done');
 }
 async function pickReverse(id) {
   const note = prompt('Enter the reason for reversing this pick (required):');
