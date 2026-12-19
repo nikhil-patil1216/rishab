@@ -7,6 +7,7 @@
    - Short close module (entry -> assign -> pick -> wapas putaway)
    - Inbound: SO/Item se YA Material se (scan option)
    - 1 user = 1 device login
+   - v3: button permissions, stock edit, partial pick (approval), pick back, pick reverse (approval), SO delete only before assign
    ============================================================ */
 const LIBS = { xlsx: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', qr: 'https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js' };
 const _lp = {};
@@ -25,6 +26,10 @@ const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Pickin
 
 const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
 const isBoss = () => ['admin','superadmin','store'].includes(D.me.role);
+// button level permissions (perms array mein 'Module:Button' ke naam se save hoti hain)
+const ACT_PERMS = { 'Stock':['Edit','Delete'], 'Putaway':['Delete'], 'Sales Order':['Delete'], 'Assign':['Delete'],
+  'Picking':['Partial','Back','Reverse','Delete'], 'Packing':['Delete'], 'Short Close':['Delete'] };
+const canDo = k => D.me.role === 'superadmin' || (D.me.perms || []).includes(k);
 const can = t => t === 'Home' ? true : t === 'Users' ? D.me.role === 'superadmin'
   : D.me.role === 'superadmin' || (D.me.perms || []).includes(t);
 
@@ -155,11 +160,17 @@ async function password() {
   const { error } = await db.auth.updateUser({ password: p });
   toast(error ? error.message : 'Password badal gaya', !!error);
 }
+const inflight = new Set();
 async function act(fn, args) {
-  const { data, error } = await db.rpc(fn, args);
-  if (error) { toast(error.message, 1); return null; }
-  await load();
-  return data ?? true;
+  const k = fn + JSON.stringify(args);
+  if (inflight.has(k)) return null;                 // double tap / double click ignore
+  inflight.add(k);
+  try {
+    const { data, error } = await db.rpc(fn, args);
+    if (error) { toast(error.message, 1); return null; }
+    await load();
+    return data ?? true;
+  } finally { inflight.delete(k); }
 }
 function loginScreen() {
   D = null; tab = 'Home'; claimed = false;
@@ -188,7 +199,7 @@ const rackInfo = p => {
   put.forEach(s => tot[s.rack] = (tot[s.rack] || 0) + s.bal);
   return Object.entries(tot).map(([r, q]) => `<b>${esc(r)}</b> (${q})`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
 };
-const delBtn = (t, id) => `<button class="sm danger" title="Delete request (approval ke saath)" onclick="delReq('${t}',${id})">🗑</button>`;
+const delBtn = (t, id) => !canDo(tab + ':Delete') ? '' : `<button class="sm danger" title="Delete request (approval ke saath)" onclick="delReq('${t}',${id})">🗑</button>`;
 const uname = id => { const u = (D.users || []).find(x => x.id === id); return u ? esc(u.uid) : '—'; };
 const fmtT = t => t ? esc(String(t).slice(0, 16).replace('T', ' ')) : '—';
 const badge = t => {
@@ -206,6 +217,9 @@ function soStatus(o) {
   const s = [...new Set(ps.map(state))].join(', ');
   return !got ? 'Stock nahi' : got < o.need ? `${s} (${o.need - got} short)` : s;
 }
+// SO tabhi delete ho sakti hai jab kisi picker ko assign na hui ho aur kuch pick na hua ho
+const soLocked = o => D.picks.some(p => p.so_id === o.id && (p.picker || p.picked > 0));
+const kindName = d => ({ partial: 'Partial pick', reverse: 'Pick reverse' }[d.kind] || 'Delete');
 const scState = s => ({ assign: 'Assign pending', picking: 'Picking', picked: 'Putaway pending', done: 'Done' }[s] || s);
 
 /* ---------------- screens ---------------- */
@@ -242,8 +256,9 @@ function show(t) {
       const rows = D.stock.filter(s => match(s, stockQ));
       list = panel(`Stock (${rows.length})`, `
         <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
-        ${table(['Item', 'Received', 'Balance', 'Rack', 'Date', 'Del'],
-          rows.map(s => [key(s), s.qty, s.bal, s.rack ? esc(s.rack) : badge('Putaway pending'), s.d, delBtn('stock', s.id)]))}`);
+        ${table(['Item', 'Received', 'Balance', 'Rack', 'Date', 'Edit', 'Del'],
+          rows.map(s => [key(s), s.qty, s.bal, s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
+            canDo('Stock:Edit') ? `<button class="sm" title="Stock edit" onclick="stockEdit(${s.id})">✏️</button>` : '', delBtn('stock', s.id)]))}`);
     }
     m.innerHTML = panel(stock ? 'Stock add karo (rack ke saath)' : 'Goods receipt (date auto)', `
       <div class="modes">
@@ -277,7 +292,7 @@ function show(t) {
       + panel(`Order status (${rows.length})`, `
         <input id="sosq" class="search" placeholder="🔍 Search SO / item" value="${esc(soQ)}" oninput="setQ(this,'so')">
         ${table(['SO/Item', 'Virtual qty', 'Status', 'Date', 'Del'],
-          rows.map(o => [key(o), o.need, badge(soStatus(o)), o.d, delBtn('so', o.id)]))}`);
+          rows.map(o => [key(o), o.need, badge(soStatus(o)), o.d, soLocked(o) ? '<span title="Assign / pick ho chuka hai — delete nahi ho sakta">🔒</span>' : delBtn('so', o.id)]))}`);
   }
 
   else if (tab === 'Assign') {
@@ -291,10 +306,18 @@ function show(t) {
 
   else if (tab === 'Picking') {
     const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id);
+    const done = D.picks.filter(p => p.picked > 0 && !p.packed && (p.picker === D.me.id || isBoss()));
     m.innerHTML = panel(`Picking (${rows.length})`,
       table(['SO/Item', 'Rack (stock)', 'Pending', 'Confirm', 'Del'], rows.map(p => [key(p), rackInfo(p), p.qty - p.picked,
-        `<span class="ib"><input id="k${p.id}" placeholder="Rack scan">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" style="width:80px"><button class="primary sm" onclick="act('w_pick',{p:${p.id},p_rack:$('k${p.id}').value,p_qty:+$('n${p.id}').value})">✔ Submit</button></span>`,
-        delBtn('pick', p.id)])));
+        `<span class="ib"><input id="k${p.id}" placeholder="Rack scan">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" value="${p.qty - p.picked}" style="width:80px">
+          <button class="primary sm" onclick="pickFull(${p.id},${p.qty - p.picked})">✔ Submit</button>
+          ${canDo('Picking:Partial') ? `<button class="sm" title="Jitni pick hui utni submit (approval) — baaki wapas Assign pending" onclick="pickPartial(${p.id},${p.qty - p.picked})">◐ Partial</button>` : ''}
+          ${canDo('Picking:Back') ? `<button class="sm" title="Task wapas Assign pending mein" onclick="pickBack(${p.id})">↩ Back</button>` : ''}</span>`,
+        delBtn('pick', p.id)])))
+      + (canDo('Picking:Reverse') ? panel(`Picked — reverse (approval ke saath) (${done.length})`,
+        table(['SO/Item', 'Picked', 'Rack', 'Picker', 'Reverse'], done.map(p => [key(p), p.picked, esc(p.rack || '—'), p.picker ? uname(p.picker) : '—',
+          `<button class="danger sm" onclick="pickReverse(${p.id})">⟲ Reverse</button>`])))
+        + '<p class="hint" style="padding:0 12px 10px">Reverse approve hone par entry wapas <b>Assign pending</b> mein chali jaati hai (stock wapas lock).</p>' : '');
   }
 
   else if (tab === 'Packing') {
@@ -330,19 +353,19 @@ function show(t) {
 
   else if (tab === 'Approvals') {
     const pend = D.dels.filter(d => d.status === 'pending'), done = D.dels.filter(d => d.status !== 'pending');
-    m.innerHTML = panel(`Delete approvals (${pend.length})`, pend.length
-      ? table(['Entry', 'Note', 'Requested by', 'Date', 'Action'], pend.map(d => [esc(d.info), esc(d.note || '—'), esc(d.by_uid), fmtT(d.at),
+    m.innerHTML = panel(`Approvals (${pend.length})`, pend.length
+      ? table(['Type', 'Entry', 'Note', 'Requested by', 'Date', 'Action'], pend.map(d => [badge(kindName(d)), esc(d.info), esc(d.note || '—'), esc(d.by_uid), fmtT(d.at),
         `<span class="ib"><button class="primary sm" onclick="act('w_del_act',{p:${d.id},p_ok:true})">✅ Approve</button><button class="danger sm" onclick="act('w_del_act',{p:${d.id},p_ok:false})">❌ Reject</button></span>`]))
-      : '<p class="hint">Koi pending delete request nahi. Koi bhi user 🗑 button se delete request bhej sakta hai — approve hone ke baad hi delete hoga.</p>')
+      : '<p class="hint">Koi pending request nahi. Delete, Partial pick aur Pick reverse — teeno approve hone ke baad hi apply hote hain.</p>')
       + panel(`Approval history (${done.length})`,
-        table(['Entry', 'Note', 'By', 'Status', 'Date'],
-          done.map(d => [esc(d.info), esc(d.note || '—'), esc(d.by_uid), badge(d.status === 'done' ? 'Deleted' : 'Rejected'), fmtT(d.act_at || d.at)])));
+        table(['Type', 'Entry', 'Note', 'By', 'Status', 'Date'],
+          done.map(d => [badge(kindName(d)), esc(d.info), esc(d.note || '—'), esc(d.by_uid), badge(d.status === 'done' ? (d.kind && d.kind !== 'delete' ? 'Approved' : 'Deleted') : 'Rejected'), fmtT(d.act_at || d.at)])));
   }
 
   else if (tab === 'Reports') {
     m.innerHTML = panel('Date wise report', `
       <div class="ib">From <input id="f" type="date" onchange="report()"> To <input id="to" type="date" onchange="report()">
-        <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>SHORTCLOSE</option><option>SC ASSIGN</option><option>SC PICK</option><option>SC PUTAWAY</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
+        <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>SHORTCLOSE</option><option>SC ASSIGN</option><option>SC PICK</option><option>SC PUTAWAY</option><option>PICK PARTIAL</option><option>PICK BACK</option><option>PICK REVERSE</option><option>STOCK EDIT</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
         <button class="primary" onclick="save({Data:rep},'report')">📊 Excel download</button></div>
       <div id="out"></div>`);
     report();
@@ -362,7 +385,9 @@ function userRow(u) {
   const sa = u.role === 'superadmin', ps = u.perms || [];
   return `<div class="urow"><div class="uhead"><b>${esc(u.uid)}</b>${sa ? badge('superadmin') : `<select onchange="act('w_role',{p:'${u.id}',p_role:this.value})">${roles(u.role)}</select>`}</div>
     <div class="chips">${sa ? '<span class="chip on">🔓 Full access</span>' : PERMS.map(t =>
-      `<label class="chip ${ps.includes(t) ? 'on' : ''}"><input type="checkbox" ${ps.includes(t) ? 'checked' : ''} onchange="setPerm('${u.id}','${t}',this)">${ICON[t]} ${t}</label>`).join('')}</div></div>`;
+      `<label class="chip ${ps.includes(t) ? 'on' : ''}"><input type="checkbox" ${ps.includes(t) ? 'checked' : ''} onchange="setPerm('${u.id}','${t}',this)">${ICON[t]} ${t}</label>`).join('')}</div>
+    ${sa ? '' : `<div class="chips"><b style="font-size:12px;color:var(--mut)">Buttons:</b>${Object.entries(ACT_PERMS).flatMap(([mo, a]) => a.map(x => mo + ':' + x)).map(k =>
+      `<label class="chip ${ps.includes(k) ? 'on' : ''}"><input type="checkbox" ${ps.includes(k) ? 'checked' : ''} onchange="setPerm('${u.id}','${k}',this)">${k.replace(':', ' → ')}</label>`).join('')}</div>`}</div>`;
 }
 function setPerm(id, t, el) {
   const u = D.users.find(x => x.id === id); if (!u) return;
@@ -414,7 +439,43 @@ async function scAdd() {
 }
 async function scPick(id) {
   const c = await act('w_sc_pick', { p: id, p_rack: $('pk' + id).value, p_qty: +$('qn' + id).value });
-  if (c !== null) toast('Short close pick ho gaya — ab putaway karo');
+  if (c !== null) toast('Short close pick ho gaya — qty Stock mein (Putaway pending) dikh rahi hai, ab putaway karo');
+}
+
+/* ---------------- picking: full / partial / back / reverse ---------------- */
+async function pickFull(id, pending) {
+  const q = +$('n' + id).value;
+  if (!(q > 0)) return toast('Qty likho', 1);
+  if (q !== pending) return toast(`Full submit ke liye qty ${pending} chahiye — kam pick hui to ◐ Partial dabao`, 1);
+  await act('w_pick', { p: id, p_rack: $('k' + id).value, p_qty: q });
+}
+async function pickPartial(id, pending) {
+  const q = +$('n' + id).value;
+  if (!(q > 0 && q < pending)) return toast(`Partial qty 1 se ${pending - 1} ke beech rakho`, 1);
+  const note = prompt(`${q} qty submit hogi (approval ke baad), baaki ${pending - q} wapas Assign pending mein jayegi.\nNote (optional):`);
+  if (note === null) return;
+  if (await act('w_req', { p: { kind: 'partial', tab: 'pick', id, qty: q, rack: $('k' + id).value.trim(), note } }) !== null)
+    toast('Partial pick approval ke liye bheji');
+}
+async function pickBack(id) {
+  if (!confirm('Ye task wapas Assign pending mein bhej doon? (baaki picking baad mein hogi)')) return;
+  if (await act('w_pick_back', { p: id }) !== null) toast('Task wapas Assign pending mein gaya');
+}
+async function pickReverse(id) {
+  const note = prompt('Pick reverse karne ka reason likho:');
+  if (note === null) return;
+  if (await act('w_req', { p: { kind: 'reverse', tab: 'pick', id, note } }) !== null)
+    toast('Reverse request approval ke liye bheji — approve hone par Assign pending mein jayegi');
+}
+
+/* ---------------- stock edit ---------------- */
+async function stockEdit(id) {
+  const s = D.stock.find(x => x.id === id); if (!s) return;
+  const q = prompt(`Received qty (abhi ${s.qty}, balance ${s.bal}):`, s.qty); if (q === null) return;
+  if (!(+q >= 0) || q.trim() === '') return toast('Qty sahi likho', 1);
+  const r = prompt('Rack (khali chhodo = Putaway pending):', s.rack || ''); if (r === null) return;
+  const note = prompt('Edit ka reason:'); if (note === null) return;
+  if (await act('w_stock_edit', { p: { id, qty: +q, rack: r.trim(), note } }) !== null) toast('Stock edit ho gaya');
 }
 
 /* ---------------- delete request (approval ke saath) ---------------- */

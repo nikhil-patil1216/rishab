@@ -1,5 +1,5 @@
-/* NIRAX EWMS v3 — fast: cache turant dikhao, background mein update (stale-while-revalidate) */
-const CACHE = 'ewms-v3';
+/* NIRAX EWMS v4 — fast: cache turant dikhao, background mein update (stale-while-revalidate) */
+const CACHE = 'ewms-v4';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())
