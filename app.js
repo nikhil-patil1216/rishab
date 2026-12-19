@@ -52,7 +52,7 @@ const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
 const isBoss = () => ['admin','superadmin','store'].includes(D.me.role);
 // button-level permissions (saved in the perms array as 'Module:Button')
 const ACT_PERMS = { 'Stock':['Edit','Delete'], 'Putaway':['Delete'], 'Sales Order':['Delete'], 'Assign':['Delete'],
-  'Picking':['Partial','Back','Reverse','Delete'], 'Packing':['Delete'], 'Short Close':['Delete'] };
+  'Picking':['Back','Reverse','Delete'], 'Packing':['Delete'], 'Short Close':['Delete'] };
 const canDo = k => D.me.role === 'superadmin' || (D.me.perms || []).includes(k);
 const can = t => t === 'Home' ? true : t === 'Users' ? D.me.role === 'superadmin'
   : D.me.role === 'superadmin' || (D.me.perms || []).includes(t);
@@ -151,7 +151,8 @@ function softPaint() {
     const neu = nw.children[i];
     const filling = old.querySelector('#sheet') && [...old.querySelectorAll('#sheet input')].some(x => x.value);   // entry form has data
     const typing = act && old.contains(act) && !aid;                                                             // input without id (table search etc.)
-    if (filling || typing || old.querySelector('#sheet')) return;
+    const dirty = [...old.querySelectorAll('input')].some(x => x.type !== 'file' && x.type !== 'checkbox' && x.value !== x.defaultValue);   // e.g. picker typed a rack / qty
+    if (filling || typing || dirty || old.querySelector('#sheet')) return;
     if (old.innerHTML !== neu.innerHTML) old.replaceWith(neu);
   });
   if (aid && act !== document.activeElement) { const el = $(aid); if (el) { el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(...sel); } catch (e) {} } }
@@ -227,14 +228,24 @@ const cam = id => `<button class="sm" title="Scan" onclick="scan('${id}')">${ico
 const key = x => esc(x.mat ? `${x.mat} • ${x.stkno || ''}` : `${x.so_no || ''}/${x.item_no || ''}`);
 const cust = x => x.cust ? esc(x.cust) : '—';
 // real rack for picking: from the stock table (where putaway was done)
-const rackInfo = p => {
+const rackInfo = p => {   // rack names only (no qty)
   const st = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0);
   if (!st.length) return p.rack ? esc(p.rack) : badge('Stock not found');
-  const put = st.filter(s => s.rack), tot = {};
+  const put = st.filter(s => s.rack);
   if (!put.length) return badge('Putaway pending');
-  put.forEach(s => tot[s.rack] = (tot[s.rack] || 0) + s.bal);
-  return Object.entries(tot).map(([r, q]) => `<b>${esc(r)}</b> (${q})`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
+  return [...new Set(put.map(s => s.rack))].map(r => `<b>${esc(r)}</b>`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
 };
+// stock picture for one pick task: SO qty, stock found (in racks), and what is locked by other tasks of the same SO/item
+function pickStock(p) {
+  const so = D.so.find(o => o.id === p.so_id);
+  const found = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).reduce((a, s) => a + s.bal, 0);
+  const lock = [];
+  D.picks.filter(x => x.id !== p.id && x.so_no === p.so_no && x.item_no === p.item_no && x.picked < x.qty)
+    .forEach(x => lock.push(`Pick task (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - x.picked}`));
+  D.sc.filter(x => x.so_no === p.so_no && x.item_no === p.item_no && x.status !== 'done' && x.status !== 'picked')
+    .forEach(x => lock.push(`Short close (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - (x.picked || 0)}`));
+  return { soQty: so ? so.need : p.qty, found, lock: lock.length ? lock.join('<br>') : '—' };
+}
 const delBtn = (t, id) => !canDo(tab + ':Delete') ? '' : `<button class="sm danger" title="Delete request (needs approval)" onclick="delReq('${t}',${id})">${ico('trash', 14)}</button>`;
 const uname = id => { const u = (D.users || []).find(x => x.id === id); return u ? esc(u.uid) : '—'; };
 const fmtT = t => t ? esc(String(t).slice(0, 16).replace('T', ' ')) : '—';
@@ -313,11 +324,31 @@ function show(t) {
     const head = mode === 'so' ? '<th>SO no</th><th>Item no</th>' : '<th>Material description</th><th>Stock no</th>';
     let list = '';
     if (stock) {
-      const rows = D.stock.filter(s => match(s, stockQ));
+      // rows with balance 0 are removed from this list automatically (data stays safe for history / pick reverse)
+      const live = D.stock.filter(s => s.bal > 0);
+      // dispatch qty = qty of this SO/item that is already picked (shown once, on the first stock row of that SO/item)
+      const picked = {}, dq = new Map();
+      D.picks.forEach(p => { if (p.picked > 0) { const k = p.so_no + '\u0001' + p.item_no; picked[k] = (picked[k] || 0) + p.picked; } });
+      live.forEach(s => { const k = s.so_no + '\u0001' + s.item_no; if (s.so_no && picked[k]) { dq.set(s.id, picked[k]); delete picked[k]; } });
+      // stock status: where is this stock right now?
+      const stStatus = s => {
+        if (s.so_no) {
+          const sc = D.sc.find(x => x.so_no === s.so_no && x.item_no === s.item_no && x.status !== 'done');
+          if (sc) return badge('Short close — ' + scState(sc.status));
+        }
+        if (!s.rack) return badge('In Putaway');
+        const ps = s.so_no ? D.picks.filter(p => p.so_no === s.so_no && p.item_no === s.item_no) : [];
+        if (ps.some(p => p.picked < p.qty)) return badge(ps.some(p => p.picked < p.qty && p.picker) ? 'In Picking' : 'Picking — assign pending');
+        if (ps.some(p => p.packed < p.picked)) return badge('Picked — packing pending');
+        if (ps.length) return badge('Packed');
+        if (s.so_no && D.so.some(o => o.so_no === s.so_no && o.item_no === s.item_no)) return badge('SO punched — order pending');
+        return badge('In stock');
+      };
+      const rows = live.filter(s => match(s, stockQ));
       list = panel(`Stock (${rows.length})`, `
         <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / customer / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
-        ${table(['Item', 'Customer', 'Received', 'Balance', 'Rack', 'Date', 'Edit', 'Del'],
-          rows.map(s => [key(s), cust(s), s.qty, s.bal, s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
+        ${table(['Item', 'Customer', 'Received', 'Balance', 'Dispatch qty', 'Status', 'Rack', 'Date', 'Edit', 'Del'],
+          rows.map(s => [key(s), cust(s), s.qty, s.bal, dq.get(s.id) || 0, stStatus(s), s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
             canDo('Stock:Edit') ? `<button class="sm" title="Edit stock" onclick="stockEdit(${s.id})">${ico('edit', 14)}</button>` : '', delBtn('stock', s.id)]))}`);
     }
     m.innerHTML = panel(stock ? 'Add stock (with rack)' : 'Goods receipt (date is automatic)', `
@@ -351,8 +382,8 @@ function show(t) {
       <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="cu" placeholder="Customer name (optional)"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
       + panel(`Order status (${rows.length})`, `
         <input id="sosq" class="search" placeholder="🔍 Search SO / item / customer" value="${esc(soQ)}" oninput="setQ(this,'so')">
-        ${table(['SO/Item', 'Customer', 'Virtual qty', 'Status', 'Date', 'Del'],
-          rows.map(o => [key(o), cust(o), o.need, badge(soStatus(o)), o.d, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
+        ${table(['SO/Item', 'Customer', 'Virtual qty', 'Picked qty', 'Status', 'Date', 'Del'],
+          rows.map(o => [key(o), cust(o), o.need, D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), badge(soStatus(o)), o.d, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
   }
 
   else if (tab === 'Assign') {
@@ -368,12 +399,14 @@ function show(t) {
     const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id);
     const done = D.picks.filter(p => p.picked > 0 && !p.packed && (p.picker === D.me.id || isBoss()));
     m.innerHTML = panel(`Picking (${rows.length})`,
-      table(['SO/Item', 'Rack (stock)', 'Pending', 'Confirm', 'Del'], rows.map(p => [key(p), rackInfo(p), p.qty - p.picked,
-        `<span class="ib"><input id="k${p.id}" placeholder="Scan rack">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" value="${p.qty - p.picked}" style="width:80px">
-          <button class="primary sm" onclick="pickFull(${p.id},${p.qty - p.picked})">✔ Submit</button>
-          ${canDo('Picking:Partial') ? `<button class="sm" title="Submit only what was picked (needs approval) — the rest goes back to Assign pending" onclick="pickPartial(${p.id},${p.qty - p.picked})">◐ Partial</button>` : ''}
+      table(['SO/Item', 'Rack', 'SO qty', 'Stock found', 'Locked in other tasks', 'Pending', 'Confirm', 'Del'], rows.map(p => {
+        const st = pickStock(p), pend = p.qty - p.picked;
+        return [key(p), rackInfo(p), st.soQty, st.found, st.lock, pend,
+        `<span class="ib"><input id="k${p.id}" placeholder="Scan rack">${cam('k' + p.id)}<input id="n${p.id}" type="number" placeholder="Qty" value="${pend}" style="width:80px" oninput="pickHint(${p.id},${pend})">
+          <button id="pb${p.id}" class="primary sm" onclick="pickSubmit(${p.id},${pend})">${st.found < pend ? '◐ Submit (short)' : '✔ Submit'}</button>
+          <span id="ph${p.id}" class="hint" style="margin:0">${st.found < pend ? `Stock found is only ${st.found} — enter what you picked` : ''}</span>
           ${canDo('Picking:Back') ? `<button class="sm" title="Move the task back to Assign pending" onclick="pickBack(${p.id})">↩ Back</button>` : ''}</span>`,
-        delBtn('pick', p.id)])))
+        delBtn('pick', p.id)]; })))
       + (canDo('Picking:Reverse') ? panel(`Picked — reverse (needs approval) (${done.length})`,
         table(['SO/Item', 'Picked', 'Rack', 'Picker', 'Reverse'], done.map(p => [key(p), p.picked, esc(p.rack || '—'), p.picker ? uname(p.picker) : '—',
           `<button class="danger sm" onclick="pickReverse(${p.id})">⟲ Reverse</button>`])))
@@ -549,20 +582,23 @@ function backup() {
 }
 
 /* ---------------- picking: full / partial / back / reverse ---------------- */
-async function pickFull(id, pending) {
+// Submit works for full AND short picks: the picked qty is saved immediately and the rest stays pending for the same picker
+async function pickSubmit(id, pending) {
   const q = +$('n' + id).value;
   if (!(q > 0)) return toast('Enter the qty', 1);
-  if (q !== pending) return toast(`A full submit needs qty ${pending} — if you picked less, press ◐ Partial`, 1);
-  if (!confirm(`Submit ${q} qty as picked? It will be deducted from the stock balance.`)) return;
-  await act('w_pick', { p: id, p_rack: $('k' + id).value, p_qty: q });
+  if (q > pending) return toast(`Qty cannot be more than pending (${pending})`, 1);
+  const msg = q === pending
+    ? `Submit ${q} qty as picked? It will be deducted from the stock balance.`
+    : `Submit ${q} of ${pending}? The remaining ${pending - q} will stay pending in your Picking list.`;
+  if (!confirm(msg)) return;
+  const c = await act('w_pick', { p: id, p_rack: $('k' + id).value, p_qty: q });
+  if (c !== null && q < pending) toast(`${q} picked — ${pending - q} still pending`);
 }
-async function pickPartial(id, pending) {
-  const q = +$('n' + id).value;
-  if (!(q > 0 && q < pending)) return toast(`Partial qty must be between 1 and ${pending - 1}`, 1);
-  const note = prompt(`${q} qty will be submitted (after approval) and the remaining ${pending - q} will go back to Assign pending.\nNote (optional):`);
-  if (note === null) return;
-  if (await act('w_req', { p: { kind: 'partial', tab: 'pick', id, qty: q, rack: $('k' + id).value.trim(), note } }) !== null)
-    toast('Partial pick sent for approval');
+// shows "short" label while the picker types a qty smaller than pending
+function pickHint(id, pending) {
+  const q = +$('n' + id).value, short = q > 0 && q < pending, h = $('ph' + id), b = $('pb' + id);
+  if (h) h.textContent = short ? `Short ${pending - q} — stays pending` : '';
+  if (b) b.textContent = short ? '◐ Submit (short)' : '✔ Submit';
 }
 async function pickBack(id) {
   if (!confirm('Send this task back to Assign pending? (The remaining picking will be done later)')) return;
