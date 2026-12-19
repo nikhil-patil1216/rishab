@@ -1017,8 +1017,8 @@ function printRacks() {
   if (!D.racks) return toast('Rack master is empty — add racks first', 1);
   printWin('Rack labels', '<div class="g">' + D.racks.map(r => lab(r, '<span style="font-size:18px">' + esc(r) + '</span>', 'RACK')).join('') + '</div>');
 }
-function printPick() {
-  const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id);
+function printPick(so) {
+  const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id && (so === undefined || p.so_no === so));
   if (!rows.length) return toast('No picking tasks', 1);
   printWin('Pick list', `<h3>Pick list — ${esc(D.me.uid)} — ${new Date().toLocaleString()}</h3><table><tr><th>#</th><th>SO/Item</th><th>Rack (FIFO)</th><th>Pending</th><th>Picked ✔</th><th>QR</th></tr>${rows.map((p, i) => {
     const f = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)))[0];
@@ -1079,7 +1079,7 @@ async function putRev(id) {
 const _show = show;
 show = function (t) {
   _show(t);
-  try { v11Extras(); } catch (e) { console.error(e); }
+  try { if (tab !== 'Picking' && PM != null) closePick(); if (tab === 'Picking') pickSwap(); v11Extras(); renderPM(); } catch (e) { console.error(e); }
 };
 function v11Extras() {
   const m = PT || $('main'); if (!m || !D || !D.me) return;
@@ -1107,4 +1107,96 @@ function v11Extras() {
     m.insertAdjacentHTML('beforeend', panel('👥 Picker / user productivity (last 7 days)', table(['User', 'Picked today', 'Picked (7d)', 'Putaway (7d)', 'Packed (7d)'],
       Object.entries(U).sort((a, b) => b[1].p - a[1].p).map(([u, v]) => [esc(u), v.pt, v.p, v.w, v.k]))));
   }
+}
+
+
+/* ================= v12: Picking cards + picking window (same w_pick logic) ================= */
+(function () {
+  const vp = document.querySelector('meta[name=viewport]'); if (vp) vp.content = 'width=device-width,initial-scale=1,minimum-scale=1,viewport-fit=cover';   // phone must not zoom out
+  const st = document.createElement('style');
+  st.textContent = `
+html,body{max-width:100%;overflow-x:hidden}main,.panel,.body{min-width:0;max-width:100%}
+@media(max-width:640px){input,select{font-size:16px!important}}
+.pst{display:flex;flex-wrap:wrap;gap:8px 26px;margin-bottom:10px}.pst div{display:flex;flex-direction:column}.pst small{color:var(--mut)}.pst b{font-size:22px;color:var(--dark)}
+.pcs{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+.pc2{border:1px solid var(--line);border-left:5px solid var(--pri);border-radius:4px;background:#fff;padding:8px 11px;cursor:pointer;transition:transform .12s,box-shadow .12s}
+.pc2:hover{transform:translateY(-2px);box-shadow:0 5px 14px #1f4e8c2e}.pc2:active{transform:scale(.98)}
+.pc2h{display:flex;justify-content:space-between;align-items:center;gap:6px;color:var(--dark);font-size:14px}.pc2c{color:var(--mut);font-size:12px}.pc2m{font-size:12px;margin:3px 0 5px}
+#pm{position:fixed;inset:0;background:#0007;z-index:97;display:flex;align-items:center;justify-content:center;padding:14px;animation:cardin .25s both}
+.pmw{background:#f5f8fd;border:2px solid #3f78bd;border-radius:4px;width:100%;max-width:980px;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 14px 40px #0006}
+.pmt{background:linear-gradient(#3f78bd,#2d5f9f);color:#fff;font-weight:700;padding:8px 12px;display:flex;justify-content:space-between;align-items:center}
+.pmt button{margin:0;padding:2px 9px;background:#d9534f;color:#fff;border-color:#a61f1f;min-height:0}
+.pmb{overflow:auto;padding:10px 14px;flex:1}.pmf{display:flex;gap:8px;justify-content:flex-end;padding:9px 12px;border-top:1px solid var(--line);background:#e8eff8}
+.pmh{display:flex;justify-content:space-between;gap:14px;align-items:flex-end;flex-wrap:wrap;margin-bottom:6px}.pmh b{font-size:15px;color:var(--dark)}.pmh .pbar{width:240px;height:10px}
+.pmsec{margin:10px -14px 6px;padding:6px 14px;font-weight:700;color:var(--dark);background:linear-gradient(#f3f7fc,#dfe9f6);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.pl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;border:1px solid var(--line);border-left:5px solid var(--pri);background:#fff;border-radius:4px;padding:9px 12px;margin:7px 0}
+.pn{width:26px;height:26px;border-radius:50%;background:#1f5ea8;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;flex:0 0 auto}
+.pr{color:var(--pri);min-width:54px}.pi{flex:1;min-width:130px;display:flex;flex-direction:column}.pi small{color:var(--mut)}.pq{font-size:15px}.pq b{font-size:20px}
+.pl .ib input{margin:0 2px}.pl .warn{background:linear-gradient(#f59e0b,#d97706);color:#fff;border-color:#b45309}.pl .hint{flex-basis:100%;margin:0}
+.pmt2{width:100%;border-collapse:collapse}.pmt2 th,.pmt2 td{border:1px solid #dbe4f0;padding:6px 9px;text-align:left}.pmt2 th{background:#e6eef9}.pmw .sc2{overflow-x:auto}
+@media(max-width:640px){#pm{padding:0}.pmw{max-height:100%;height:100%;border-radius:0;border:0}.pmh .pbar{width:100%}.pi{flex-basis:60%}.pl .ib{width:100%}.pcs{grid-template-columns:1fr}.pmf button{flex:1}}
+body.dark .pmw,body.dark .pc2,body.dark .pl{background:#16212f}body.dark .pmf,body.dark .pmt2 th{background:#1b2a3d}body.dark .pmt2 td{background:#16212f}`;
+  document.head.appendChild(st);
+})();
+
+let PM = null;
+const pickGroups = () => { const g = {}; D.picks.filter(p => p.approved && p.picker === D.me.id).forEach(p => (g[p.so_no] = g[p.so_no] || []).push(p)); return Object.entries(g).filter(([, a]) => a.some(p => p.picked < p.qty)); };
+const fifoRack = p => { const r = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id)[0]; return r ? r.rack : (p.rack || ''); };
+const lineMx = p => Math.min(p.qty - p.picked, pickStock(p).found);
+
+// replaces the picking table with small cards (tap a card = open the picking window); everything else on the screen stays
+function pickSwap() {
+  const m = PT || $('main'), sec = m.querySelector('section.panel'); if (!sec) return;
+  const G = pickGroups(); let need = 0, got = 0, avail = 0;
+  G.forEach(([, a]) => a.forEach(p => { need += p.qty; got += p.picked; avail += lineMx(p); }));
+  const cards = G.map(([so, a]) => {
+    const open = a.filter(p => p.picked < p.qty), n = a.reduce((x, p) => x + p.qty, 0), g = a.reduce((x, p) => x + p.picked, 0);
+    const stt = open.every(p => lineMx(p) <= 0) ? 'No stock' : open.some(p => lineMx(p) < p.qty - p.picked) ? 'Short stock — pending' : 'Ready';
+    const o = D.so.find(x => x.so_no === so);
+    return `<div class="pc2" data-so="${esc(so)}" onclick="openPick(this.dataset.so)"><div class="pc2h"><b>${esc(so)}</b>${badge(stt)}</div><div class="pc2c">${esc((o && o.cust) || (a[0] && a[0].cust) || '—')}</div><div class="pc2m">${a.length} items | ${n} qty</div>${prog(g, n)}</div>`;
+  }).join('');
+  const d = document.createElement('div');
+  d.innerHTML = panel(`Picking (${G.length})`, `<div class="pst"><div><small>Status</small><b>${G.length ? 'In Process' : '—'}</b></div><div><small>Open orders</small><b>${G.length}</b></div><div><small>Required qty</small><b>${need}</b></div><div><small>Stock available</small><b>${avail}</b></div><div><small>Picked</small><b>${got}${need ? ' (' + Math.round(got / need * 100) + '%)' : ''}</b></div></div>` + (cards ? `<div class="pcs">${cards}</div>` : '<p class="hint">No picking tasks.</p>'));
+  sec.replaceWith(d.firstElementChild);
+}
+function openPick(so) { PM = so; renderPM(); }
+function closePick() { PM = null; const e = $('pm'); if (e) e.remove(); document.body.style.overflow = ''; }
+function renderPM() {
+  if (PM == null || !D || !D.me) return;
+  let el = $('pm'); if (!el) { el = document.createElement('div'); el.id = 'pm'; el.onclick = e => { if (e.target === el) closePick(); }; document.body.appendChild(el); document.body.style.overflow = 'hidden'; }
+  const saved = {}; el.querySelectorAll('input').forEach(i => { if (i.id && i.value !== i.defaultValue) saved[i.id] = i.value; });
+  const all = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id), open = all.filter(p => p.picked < p.qty);
+  if (!open.length) { closePick(); toast('All picked for ' + PM + ' ✔ — now in Packing'); return; }
+  const need = all.reduce((a, p) => a + p.qty, 0), got = all.reduce((a, p) => a + p.picked, 0), o = D.so.find(x => x.so_no === PM);
+  const route = [...open].sort((a, b) => String(fifoRack(a)).localeCompare(String(fifoRack(b)), undefined, { numeric: true }));
+  const lines = route.map((p, i) => {
+    const st = pickStock(p), pend = p.qty - p.picked, mx = Math.min(pend, st.found), r = fifoRack(p);
+    return `<div class="pl"><span class="pn">${i + 1}</span><b class="pr">📍 ${esc(r || '—')}</b><div class="pi"><b>${esc(p.item_no)}</b><small>${esc(p.so_no)}</small></div><div class="pq">Pick <b>${pend}</b></div>
+      <span class="ib"><input id="k${p.id}" placeholder="Scan rack" style="width:110px">${cam('k' + p.id)}<input id="n${p.id}" type="number" min="1" max="${mx}" value="${mx > 0 ? mx : ''}" ${mx > 0 ? '' : 'disabled'} style="width:84px" oninput="pickHint(${p.id},${pend},${mx})">
+      <button id="pb${p.id}" class="primary sm" ${mx > 0 ? '' : 'disabled'} onclick="pickSubmit(${p.id},${pend},${mx})">${mx < pend ? '◐ Pick (short)' : '✔ Pick'}</button>${canDo('Picking:Back') ? `<button class="sm warn" onclick="pickBack(${p.id})">↩ Unassign</button>` : ''}</span>
+      <span id="ph${p.id}" class="hint">${mx <= 0 ? 'No stock — nothing can be picked yet' : mx < pend ? `Stock is only ${st.found} — max ${mx} can be picked, ${pend - mx} stays pending` : ''}</span></div>`;
+  }).join('');
+  const rows = all.map(p => { const pend = p.qty - p.picked, f = pickStock(p).found, mx = Math.min(pend, f);
+    return `<tr><td>${esc(p.item_no)}</td><td>${p.qty}</td><td>${pend > 0 ? f : '—'}</td><td>${p.picked}</td><td>${badge(pend <= 0 ? 'Done' : mx <= 0 ? 'No stock' : mx < pend ? 'Short stock — pending' : 'Ready')}</td></tr>`; }).join('');
+  el.innerHTML = `<div class="pmw"><div class="pmt"><span>Picking — ${esc(PM)}</span><button onclick="closePick()">✖</button></div><div class="pmb">
+    <div class="pmh"><div><b>${esc(PM)}</b><br><small>${esc((o && o.cust) || '')}</small></div><div>${prog(got, need)} ${need ? Math.round(got / need * 100) : 0}%</div></div>
+    <div class="pmsec">🚶 Pick Route (walk in this order)</div>${lines}
+    <div class="pmsec">📦 Materials</div><div class="sc2"><table class="pmt2"><tr><th>Item</th><th>Need</th><th>Stock found</th><th>Picked</th><th>Status</th></tr>${rows}</table></div></div>
+    <div class="pmf"><button onclick="closePick()">Close</button><button onclick="printPick(PM)">📄 Pick List</button><button class="primary" onclick="pickAll()">✔ Submit Picking</button></div></div>`;
+  Object.keys(saved).forEach(id => { const e = $(id); if (e) e.value = saved[id]; });
+}
+// Submit Picking = the same w_pick for every line (qty + rack as typed)
+async function pickAll() {
+  const lines = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id && p.picked < p.qty), jobs = [];
+  for (const p of lines) {
+    const e = $('n' + p.id), q = e ? +e.value : 0; if (!(q > 0)) continue;
+    const mx = lineMx(p), rk = ($('k' + p.id) || {}).value || '';
+    if (q > mx) return toast(`${p.item_no}: only ${mx} can be picked`, 1);
+    if (!rackOk(rk)) return toast(`Rack "${rk}" is not in the rack master`, 1);
+    jobs.push({ id: p.id, rk, q });
+  }
+  if (!jobs.length) return toast('Nothing to submit — enter the qty', 1);
+  if (!confirm(`Submit picking for ${jobs.length} line(s)? It will be deducted from stock.`)) return;
+  let n = 0; for (const j of jobs) { if (await act('w_pick', { p: j.id, p_rack: j.rk, p_qty: j.q }) === null) break; n++; }
+  if (n) toast(n + ' line(s) picked');
 }
