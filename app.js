@@ -7,6 +7,7 @@
    - Short close module (entry -> assign -> pick -> wapas putaway)
    - Inbound: SO/Item se YA Material se (scan option)
    - 1 user = 1 device login
+   - v5: sidebar + SAP-style icons, user delete
    - v4: Recycle Bin (delete = bin mein safe, restore), confirm dialogs, reason zaroori, Excel backup, unsaved-form warning
    - v3: button permissions, stock edit, partial pick (approval), pick back, pick reverse (approval), SO delete only before assign
    ============================================================ */
@@ -23,6 +24,29 @@ let D, tab = 'Home', scanner, liveCh, liveTO, myTag, claimed = false;
 let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', scQ = '', pwQ = '';
 
 const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', 'Short Close':'🔁', Approvals:'✅', 'Recycle Bin':'♻️', Reports:'📊', Users:'👥' };
+/* SAP-style line icons (inline SVG) */
+const SVGP = {
+  'Home':'<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+  'Inbound':'<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>',
+  'Putaway':'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  'Stock':'<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  'Sales Order':'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
+  'Assign':'<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>',
+  'Picking':'<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>',
+  'Packing':'<line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  'Short Close':'<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
+  'Approvals':'<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+  'Recycle Bin':'<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+  'Reports':'<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
+  'Users':'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  trash:'<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+  edit:'<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>',
+  camera:'<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  key:'<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
+  power:'<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>',
+  user:'<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'
+};
+const ico = (n, z = 18) => `<svg class="ic" viewBox="0 0 24 24" width="${z}" height="${z}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${SVGP[n] || ''}</svg>`;
 const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Short Close','Approvals','Recycle Bin','Reports'];
 
 const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
@@ -95,6 +119,7 @@ function goLive() {
 // doosre user ka change turant local data mein patch -> bina poora reload kiye screen update (FAST)
 function onChange(t, x) {
   if (!D) return;
+  if (t === 'users' && x.eventType === 'DELETE' && x.old && x.old.id === D.me.id) return kick();
   if (t === 'users' && x.new && x.new.id === D.me.id) {
     if (x.new.sess && x.new.sess !== myTag) return kick();
     if (x.new.role !== D.me.role || JSON.stringify(x.new.perms) !== JSON.stringify(D.me.perms)) return load();
@@ -178,10 +203,10 @@ async function act(fn, args) {
 function loginScreen() {
   D = null; tab = 'Home'; claimed = false;
   if (liveCh) { try { liveCh.unsubscribe(); } catch (e) {} liveCh = null; }
-  $('who').innerHTML = ''; $('nav').innerHTML = '';
+  $('who').innerHTML = ''; $('nav').innerHTML = ''; document.body.classList.add('nologin');
   $('main').innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="lt">NIRAX EWMS — Log On</div>
-    <div class="lh"><img src="logo.png" alt="N"><div><h1>Extended Warehouse Management</h1><p>NIRAX EWMS • Plant MD20</p></div></div>
+    <div class="lh"><img src="logo.png" alt="N"><div><h1>Extended Warehouse Management</h1><p>NIRAX EWMS</p></div></div>
     <div class="lf"><label>Client<input value="100" readonly></label>
     <label>User<input id="u" autocomplete="username"></label>
     <label>Password<input id="p" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></label>
@@ -191,7 +216,7 @@ function loginScreen() {
 
 /* ---------------- chhote helpers ---------------- */
 const panel = (title, html) => `<section class="panel"><div class="bar">${title}</div><div class="body">${html}</div></section>`;
-const cam = id => `<button class="sm" title="Scan" onclick="scan('${id}')">📷</button>`;
+const cam = id => `<button class="sm" title="Scan" onclick="scan('${id}')">${ico('camera', 14)}</button>`;
 const key = x => esc(x.mat ? `${x.mat} • ${x.stkno || ''}` : `${x.so_no || ''}/${x.item_no || ''}`);
 // pick ke liye asli rack: stock table se (jahan putaway ho chuka hai wahi rack dikhao)
 const rackInfo = p => {
@@ -202,7 +227,7 @@ const rackInfo = p => {
   put.forEach(s => tot[s.rack] = (tot[s.rack] || 0) + s.bal);
   return Object.entries(tot).map(([r, q]) => `<b>${esc(r)}</b> (${q})`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
 };
-const delBtn = (t, id) => !canDo(tab + ':Delete') ? '' : `<button class="sm danger" title="Delete request (approval ke saath)" onclick="delReq('${t}',${id})">🗑</button>`;
+const delBtn = (t, id) => !canDo(tab + ':Delete') ? '' : `<button class="sm danger" title="Delete request (approval ke saath)" onclick="delReq('${t}',${id})">${ico('trash', 14)}</button>`;
 const uname = id => { const u = (D.users || []).find(x => x.id === id); return u ? esc(u.uid) : '—'; };
 const fmtT = t => t ? esc(String(t).slice(0, 16).replace('T', ' ')) : '—';
 const badge = t => {
@@ -225,14 +250,38 @@ const soLocked = o => D.picks.some(p => p.so_id === o.id && (p.picker || p.picke
 const kindName = d => ({ partial: 'Partial pick', reverse: 'Pick reverse' }[d.kind] || 'Delete');
 const scState = s => ({ assign: 'Assign pending', picking: 'Picking', picked: 'Putaway pending', done: 'Done' }[s] || s);
 
+/* ---------------- sidebar ---------------- */
+const NAV = [['', ['Home']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing', 'Short Close']], ['Control', ['Approvals', 'Recycle Bin', 'Reports', 'Users']]];
+function navHtml() {
+  const c = {
+    'Putaway': D.stock.filter(s => !s.rack).length,
+    'Assign': D.picks.filter(p => p.picked < p.qty && !p.picker).length,
+    'Picking': D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id).length,
+    'Packing': D.picks.filter(p => p.packed < p.picked).length,
+    'Short Close': D.sc.filter(s => s.status !== 'done').length,
+    'Approvals': D.dels.filter(d => d.status === 'pending').length
+  };
+  return NAV.map(([g, items]) => {
+    const it = items.filter(can);
+    return it.length ? (g ? `<div class="ngrp">${g}</div>` : '') + it.map(x =>
+      `<button class="${x === tab ? 'on' : ''}" title="${x}" onclick="show('${x}');sbClose()">${ico(x)}<span class="nl">${x}</span>${c[x] ? `<span class="nb">${c[x]}</span>` : ''}</button>`).join('') : '';
+  }).join('');
+}
+function sbToggle() {
+  if (window.innerWidth <= 900) document.body.classList.toggle('sb-open');
+  else { const m = document.body.classList.toggle('sb-min'); try { localStorage.setItem('ewms_sbmin', m ? '1' : '0'); } catch (e) {} }
+}
+function sbClose() { document.body.classList.remove('sb-open'); }
+try { if (localStorage.getItem('ewms_sbmin') === '1') document.body.classList.add('sb-min'); } catch (e) {}
+
 /* ---------------- screens ---------------- */
 function show(t) {
   tab = can(t) ? t : 'Home';
-  $('nav').innerHTML = Object.keys(ICON).filter(can).map(x =>
-    `<button class="${x === tab ? 'on' : ''}" onclick="show('${x}')">${ICON[x]}<span>${x}</span></button>`).join('');
-  $('who').innerHTML = `<span class="uchip">👤 ${esc(D.me.uid)} <b>${esc(D.me.role)}</b></span>
-    <button class="sm" title="Password change" onclick="password()">🔑</button>
-    <button class="sm" title="Logout" onclick="logout()">⏻</button>`;
+  document.body.classList.remove('nologin');
+  $('nav').innerHTML = navHtml();
+  $('who').innerHTML = `<span class="uchip">${ico('user', 14)} ${esc(D.me.uid)} <b>${esc(D.me.role)}</b></span>
+    <button title="Password change" onclick="password()">${ico('key', 16)}</button>
+    <button title="Logout" onclick="logout()">${ico('power', 16)}</button>`;
   $('cmdl').innerHTML = Object.keys(ICON).filter(can).map(x => `<option value="${x}">`).join(''); $('sb').textContent = D.me.uid + ' • ' + D.me.role;
   const m = PT || $('main'), pend = D.stock.filter(s => !s.rack);
 
@@ -248,7 +297,7 @@ function show(t) {
       ['Approvals', D.dels.filter(d => d.status === 'pending').length, '✅', 'Approvals', 'red']
     ].filter(x => can(x[3]));
     m.innerHTML = `<div class="tiles">${tiles.map(([n, v, i, t, c]) =>
-      `<button class="tile t-${c}" onclick="show('${t}')"><span class="ti">${i}</span><span class="tn">${n}</span><b>${v}</b></button>`).join('')}</div>`;
+      `<button class="tile t-${c}" onclick="show('${t}')"><span class="ti">${ico(t, 24)}</span><span class="tn">${n}</span><b>${v}</b></button>`).join('')}</div>`;
   }
 
   else if (tab === 'Inbound' || tab === 'Stock') {
@@ -261,7 +310,7 @@ function show(t) {
         <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
         ${table(['Item', 'Received', 'Balance', 'Rack', 'Date', 'Edit', 'Del'],
           rows.map(s => [key(s), s.qty, s.bal, s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
-            canDo('Stock:Edit') ? `<button class="sm" title="Stock edit" onclick="stockEdit(${s.id})">✏️</button>` : '', delBtn('stock', s.id)]))}`);
+            canDo('Stock:Edit') ? `<button class="sm" title="Stock edit" onclick="stockEdit(${s.id})">${ico('edit', 14)}</button>` : '', delBtn('stock', s.id)]))}`);
     }
     m.innerHTML = panel(stock ? 'Stock add karo (rack ke saath)' : 'Goods receipt (date auto)', `
       <div class="modes">
@@ -375,7 +424,7 @@ function show(t) {
   else if (tab === 'Reports') {
     m.innerHTML = panel('Date wise report', `
       <div class="ib">From <input id="f" type="date" onchange="report()"> To <input id="to" type="date" onchange="report()">
-        <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>SHORTCLOSE</option><option>SC ASSIGN</option><option>SC PICK</option><option>SC PUTAWAY</option><option>PICK PARTIAL</option><option>PICK BACK</option><option>PICK REVERSE</option><option>STOCK EDIT</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
+        <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>SHORTCLOSE</option><option>SC ASSIGN</option><option>SC PICK</option><option>SC PUTAWAY</option><option>USER DELETE</option><option>RESTORE</option><option>PICK PARTIAL</option><option>PICK BACK</option><option>PICK REVERSE</option><option>STOCK EDIT</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
         <button class="primary" onclick="save({Data:rep},'report')">📊 Excel download</button>${isAdmin() ? '<button onclick="backup()">💾 Full backup (Excel)</button>' : ''}</div>
       <div id="out"></div>`);
     report();
@@ -393,11 +442,18 @@ function show(t) {
 const roles = sel => ['store', 'sales', 'picker', 'packer', 'admin', 'pending'].map(r => `<option ${r === sel ? 'selected' : ''}>${r}</option>`).join('');
 function userRow(u) {
   const sa = u.role === 'superadmin', ps = u.perms || [];
-  return `<div class="urow"><div class="uhead"><b>${esc(u.uid)}</b>${sa ? badge('superadmin') : `<select onchange="act('w_role',{p:'${u.id}',p_role:this.value})">${roles(u.role)}</select>`}</div>
+  return `<div class="urow"><div class="uhead"><b>${esc(u.uid)}</b>${sa ? badge('superadmin') : `<select onchange="act('w_role',{p:'${u.id}',p_role:this.value})">${roles(u.role)}</select>`}
+      ${!sa && u.id !== D.me.id ? `<button class="sm danger" style="margin-left:auto" title="User delete" onclick="userDel('${u.id}','${esc(u.uid)}')">${ico('trash', 14)} Delete user</button>` : ''}</div>
     <div class="chips">${sa ? '<span class="chip on">🔓 Full access</span>' : PERMS.map(t =>
-      `<label class="chip ${ps.includes(t) ? 'on' : ''}"><input type="checkbox" ${ps.includes(t) ? 'checked' : ''} onchange="setPerm('${u.id}','${t}',this)">${ICON[t]} ${t}</label>`).join('')}</div>
+      `<label class="chip ${ps.includes(t) ? 'on' : ''}"><input type="checkbox" ${ps.includes(t) ? 'checked' : ''} onchange="setPerm('${u.id}','${t}',this)">${ico(t, 14)} ${t}</label>`).join('')}</div>
     ${sa ? '' : `<div class="chips"><b style="font-size:12px;color:var(--mut)">Buttons:</b>${Object.entries(ACT_PERMS).flatMap(([mo, a]) => a.map(x => mo + ':' + x)).map(k =>
       `<label class="chip ${ps.includes(k) ? 'on' : ''}"><input type="checkbox" ${ps.includes(k) ? 'checked' : ''} onchange="setPerm('${u.id}','${k}',this)">${k.replace(':', ' → ')}</label>`).join('')}</div>`}</div>`;
+}
+async function userDel(id, name) {
+  const t = prompt(`User "${name}" hamesha ke liye delete hoga aur login band ho jayega.\nConfirm karne ke liye user ID type karo:`);
+  if (t === null) return;
+  if (t.trim() !== name) return toast('User ID match nahi hui — delete nahi hua', 1);
+  if (await act('w_user_del', { p: id }) !== null) toast(`User ${name} delete ho gaya`);
 }
 function setPerm(id, t, el) {
   const u = D.users.find(x => x.id === id); if (!u) return;
