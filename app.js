@@ -357,7 +357,9 @@ function show(t) {
         <label class="mode"><input type="radio" name="mode" ${mode === 'mat' ? 'checked' : ''} onchange="setMode('${stock ? 'st' : 'ib'}','mat')">📦 Inbound by Material</label>
       </div>
       <div class="scroll"><table id="sheet"><tr>${head}<th>Customer name (optional)</th><th>Qty</th>${stock ? '<th>Rack</th>' : ''}</tr></table></div>
-      <div class="btns"><button onclick="addRow()">➕ Row</button><button class="primary" onclick="saveSheet()">💾 Save</button></div>
+      <div class="btns"><button onclick="addRow()">➕ Row</button><button class="primary" onclick="saveSheet()">💾 Save</button>
+        <button title="Upload or take one or many photos — AI fills all boxes" onclick="aiAll()">🤖 AI upload (all fields)</button></div>
+      <p class="hint">📤 Photo under a box reads only that box. 🤖 AI upload reads everything from one or many photos. Always check the filled values before Save.</p>
       ${stock ? `<div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_receive')"></label>
         <button onclick="fmtInbound()">⬇ Format</button></div>
         <p class="hint">Excel format — SO sheet: SO, Item, Customer name (optional), Qty, Rack (optional) | Material sheet: Material description, Stock no, Customer name (optional), Qty, Rack (optional).</p>` : ''}`)
@@ -517,11 +519,87 @@ let n = 0;
 function addRow() {
   const sh = $('sheet'); if (!sh) return;
   const i = ++n, r = sh.insertRow(); r.dataset.n = i;
-  const cu = `<td><input id="cu${i}" placeholder="Customer name"></td>`;
-  const rack = tab === 'Stock' ? `<td><input id="x${i}" placeholder="Rack">${cam('x' + i)}</td>` : '';
+  const cu = `<td><input id="cu${i}" placeholder="Customer name"><br>${aiBtn('cu' + i, 'cust')}</td>`;
+  const rack = tab === 'Stock' ? `<td><input id="x${i}" placeholder="Rack">${cam('x' + i)}<br>${aiBtn('x' + i, 'rack')}</td>` : '';
   r.innerHTML = (tab === 'Stock' ? stMode : ibMode) === 'so'
-    ? `<td><input id="s${i}" placeholder="SO no">${cam('s' + i)}</td><td><input id="i${i}" placeholder="Item no"></td>${cu}<td><input id="c${i}" type="number" placeholder="Qty"></td>${rack}`
-    : `<td><input id="m${i}" placeholder="Material description">${cam('m' + i)}</td><td><input id="t${i}" placeholder="Stock no">${cam('t' + i)}</td>${cu}<td><input id="n${i}" type="number" placeholder="Qty"></td>${rack}`;
+    ? `<td><input id="s${i}" placeholder="SO no">${cam('s' + i)}<br>${aiBtn('s' + i, 'so')}</td><td><input id="i${i}" placeholder="Item no"><br>${aiBtn('i' + i, 'item')}</td>${cu}<td><input id="c${i}" type="number" placeholder="Qty"><br>${aiBtn('c' + i, 'qty')}</td>${rack}`
+    : `<td><input id="m${i}" placeholder="Material description">${cam('m' + i)}<br>${aiBtn('m' + i, 'mat')}</td><td><input id="t${i}" placeholder="Stock no">${cam('t' + i)}<br>${aiBtn('t' + i, 'stkno')}</td>${cu}<td><input id="n${i}" type="number" placeholder="Qty"><br>${aiBtn('n' + i, 'qty')}</td>${rack}`;
+}
+
+/* ---------------- AI photo reading (Supabase Edge Function "ai-read") ---------------- */
+const aiBtn = (id, f) => `<button type="button" class="sm" title="Read this box from a photo (AI)" style="margin:3px 2px 0;font-size:11px;padding:1px 7px" onclick="aiField('${id}','${f}')">📤 Photo</button>`;
+function pickImages(multi) {
+  return new Promise(res => {
+    const i = document.createElement('input');
+    i.type = 'file'; i.accept = 'image/*'; i.multiple = !!multi; i.style.display = 'none';
+    i.onchange = () => { res([...i.files]); i.remove(); };
+    i.oncancel = () => { res([]); i.remove(); };
+    document.body.appendChild(i); i.click();
+  });
+}
+// shrink the photo (max 1600px JPEG) so the upload is fast and cheap
+function shrink(file, max = 1600) {
+  return new Promise((ok, no) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      ok({ media_type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.85).split(',')[1] });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); no(new Error('This file is not a readable image')); };
+    img.src = url;
+  });
+}
+async function aiRead(body) {
+  if (!navigator.onLine) throw new Error('No internet — check your connection and try again');
+  const { data, error } = await db.functions.invoke('ai-read', { body });
+  if (error) {
+    let m = error.message;
+    try { const j = await error.context.json(); if (j && j.error) m = j.error; } catch (e) {}
+    throw new Error(m);
+  }
+  if (data && data.error) throw new Error(data.error);
+  return data || {};
+}
+// one box: choose / take a photo, AI reads only that field
+async function aiField(id, f) {
+  const files = await pickImages(false); if (!files.length) return;
+  try {
+    toast('Reading photo…');
+    const r = await aiRead({ mode: 'field', field: f, image: await shrink(files[0]) });
+    const v = String(r.value || '').trim(), el = $(id);
+    if (!v) return toast('Nothing readable found in the photo for this box', 1);
+    if (el) { el.value = v; toast('Filled: ' + v); }
+  } catch (e) { toast(e.message, 1); }
+}
+function freeRow() {   // first empty row of the entry sheet (adds one if all rows are used)
+  const rows = [...$('sheet').rows].slice(1);
+  const r = rows.find(x => ![...x.querySelectorAll('input')].some(y => y.value));
+  if (r) return r.dataset.n;
+  addRow(); return n;
+}
+// all boxes: one or many photos, AI fills a full row for every item it finds. Nothing is saved until you press Save.
+async function aiAll() {
+  const files = await pickImages(true); if (!files.length) return;
+  const mode = tab === 'Stock' ? stMode : ibMode;
+  let filled = 0, skipped = 0, failed = 0;
+  for (let k = 0; k < files.length; k++) {
+    toast(`Reading photo ${k + 1} of ${files.length}…`);
+    try {
+      const r = await aiRead({ mode: 'all', image: await shrink(files[k]) });
+      for (const x of (r.rows || [])) {
+        if (!(mode === 'so' ? x.so : x.mat)) { skipped++; continue; }
+        const i = freeRow(), set = (p, v) => { const el = $(p + i); if (el && v) el.value = v; };
+        if (mode === 'so') { set('s', x.so); set('i', x.item); set('c', x.qty); }
+        else { set('m', x.mat); set('t', x.stkno); set('n', x.qty); }
+        set('cu', x.cust); set('x', x.rack); filled++;
+      }
+    } catch (e) { failed++; toast(`Photo ${k + 1}: ${e.message}`, 1); }
+  }
+  if (filled) toast(`${filled} row(s) filled from ${files.length} photo(s) — please check them, then press Save` + (skipped ? ` (${skipped} skipped: no ${mode === 'so' ? 'SO no' : 'material'} found — try the other inbound type)` : ''));
+  else if (!failed) toast(`Nothing usable found${skipped ? ` — ${skipped} item(s) had no ${mode === 'so' ? 'SO no' : 'material'}; try the other inbound type` : ''}`, 1);
 }
 async function saveSheet() {
   const mode = tab === 'Stock' ? stMode : ibMode;
