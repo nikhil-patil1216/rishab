@@ -528,13 +528,61 @@ function addRow() {
 
 /* ---------------- AI photo reading (Supabase Edge Function "ai-read") ---------------- */
 const aiBtn = (id, f) => `<button type="button" class="sm" title="Read this box from a photo (AI)" style="margin:3px 2px 0;font-size:11px;padding:1px 7px" onclick="aiField('${id}','${f}')">📤 Photo</button>`;
-function pickImages(multi) {
+function pickImages(multi, camera) {   // file chooser (gallery / files); camera=true asks phones to open the camera app
   return new Promise(res => {
     const i = document.createElement('input');
     i.type = 'file'; i.accept = 'image/*'; i.multiple = !!multi; i.style.display = 'none';
+    if (camera) i.setAttribute('capture', 'environment');
     i.onchange = () => { res([...i.files]); i.remove(); };
     i.oncancel = () => { res([]); i.remove(); };
     document.body.appendChild(i); i.click();
+  });
+}
+const overlay = html => {
+  const o = document.createElement('div');
+  o.style.cssText = 'position:fixed;inset:0;background:#000c;z-index:101;display:flex;align-items:center;justify-content:center;padding:16px';
+  o.innerHTML = html; document.body.appendChild(o); return o;
+};
+// live camera inside the page (works on laptop and phone; needs https or localhost)
+async function takePhotos(multi) {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return pickImages(multi, true);
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } }, audio: false }); }
+  catch (e) { toast('Camera is not available (' + (e.name || 'blocked') + ') — please choose a photo instead', 1); return pickImages(multi, true); }
+  return new Promise(res => {
+    const files = [];
+    const o = overlay(`<div style="background:#fff;border-radius:6px;padding:10px;max-width:520px;width:100%;text-align:center">
+      <video id="aiVid" autoplay playsinline muted style="width:100%;max-height:60vh;background:#000;border-radius:4px"></video>
+      <div class="btns" style="justify-content:center"><button class="primary" id="aiSnap">📸 Capture</button>${multi ? '<button id="aiOk">✔ Done (0)</button>' : ''}<button class="danger" id="aiX">✖ Cancel</button></div>
+      <p class="hint">${multi ? 'Take one photo per label / document, then press Done.' : 'Point the camera at the text and press Capture.'}</p></div>`);
+    const v = o.querySelector('#aiVid'); v.srcObject = stream;
+    const close = out => { stream.getTracks().forEach(t => t.stop()); o.remove(); res(out); };
+    o.querySelector('#aiX').onclick = () => close([]);
+    if (multi) o.querySelector('#aiOk').onclick = () => close(files);
+    o.querySelector('#aiSnap').onclick = () => {
+      if (!v.videoWidth) return;
+      const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+      c.getContext('2d').drawImage(v, 0, 0);
+      c.toBlob(b => {
+        if (!b) return;
+        files.push(new File([b], 'camera-' + Date.now() + '.jpg', { type: 'image/jpeg' }));
+        if (!multi) return close(files);
+        o.querySelector('#aiOk').textContent = `✔ Done (${files.length})`;
+      }, 'image/jpeg', 0.9);
+    };
+  });
+}
+// asks: take a photo with the camera, or choose from gallery / files
+function getImages(multi) {
+  return new Promise(res => {
+    const o = overlay(`<div style="background:#fff;border-radius:6px;padding:16px;width:280px;max-width:100%;text-align:center">
+      <div style="font-weight:700;margin-bottom:8px">Add photo</div>
+      <button class="primary block" id="aiCam">📷 Take photo with camera</button>
+      <button class="block" id="aiGal">🖼️ Choose from gallery / files</button>
+      <button class="block" id="aiNo">Cancel</button></div>`);
+    o.querySelector('#aiCam').onclick = async () => { o.remove(); res(await takePhotos(multi)); };
+    o.querySelector('#aiGal').onclick = async () => { o.remove(); res(await pickImages(multi)); };
+    o.querySelector('#aiNo').onclick = () => { o.remove(); res([]); };
   });
 }
 // shrink the photo (max 1600px JPEG) so the upload is fast and cheap
@@ -565,7 +613,7 @@ async function aiRead(body) {
 }
 // one box: choose / take a photo, AI reads only that field
 async function aiField(id, f) {
-  const files = await pickImages(false); if (!files.length) return;
+  const files = await getImages(false); if (!files.length) return;
   try {
     toast('Reading photo…');
     const r = await aiRead({ mode: 'field', field: f, image: await shrink(files[0]) });
@@ -582,7 +630,7 @@ function freeRow() {   // first empty row of the entry sheet (adds one if all ro
 }
 // all boxes: one or many photos, AI fills a full row for every item it finds. Nothing is saved until you press Save.
 async function aiAll() {
-  const files = await pickImages(true); if (!files.length) return;
+  const files = await getImages(true); if (!files.length) return;
   const mode = tab === 'Stock' ? stMode : ibMode;
   let filled = 0, skipped = 0, failed = 0;
   for (let k = 0; k < files.length; k++) {
