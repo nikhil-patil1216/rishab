@@ -96,8 +96,11 @@ async function load() {
     myTag = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Date.now() + Math.random().toString(36).slice(2);
     localStorage.setItem('ewms_dev', myTag);
   }
-  if (D.me.sess !== myTag && !claimed) { claimed = true; db.rpc('w_online', { p: myTag }).catch(() => {}); }
-  else if (D.me.sess && D.me.sess !== myTag) return kick();
+  if (D.me.sess !== myTag && !claimed) {          // this device takes over the login (wait for it, so the next refresh never kicks ourselves)
+    claimed = true;
+    const r = await db.rpc('w_online', { p: myTag });
+    if (r.error) claimed = false; else D.me.sess = myTag;
+  } else if (D.me.sess && D.me.sess !== myTag) return kick();
 
   goLive();
   if (soft) { soft = false; softPaint(); } else show(tab);
@@ -106,7 +109,7 @@ async function load() {
 
 async function kick() {
   toast('This user ID has logged in on another device — one user, one device', 1);
-  try { await db.auth.signOut(); } catch (e) {}
+  try { await db.auth.signOut({ scope: 'local' }); } catch (e) {}   // local only: a global sign-out would also log out the NEW device
   setTimeout(() => location.reload(), 900);
 }
 
@@ -182,12 +185,13 @@ function refreshSoon() {
 }
 setInterval(() => { if (D && D.me && !document.hidden) refreshSoon(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && D && D.me) refreshSoon(); });
+window.addEventListener('focus', () => { if (D && D.me) refreshSoon(); });   // a kicked device notices as soon as someone comes back to it
 
 async function login() {
   const { error } = await db.auth.signInWithPassword({ email: mail($('u').value), password: $('p').value });
   if (error) toast(error.message, 1); else { claimed = false; load(); }
 }
-async function logout() { localStorage.removeItem('ewms_c'); await db.auth.signOut(); location.reload(); }
+async function logout() { localStorage.removeItem('ewms_c'); await db.auth.signOut({ scope: 'local' }); location.reload(); }
 async function password() {
   const p = prompt('New password (at least 8 characters)');
   if (!p) return;
