@@ -1031,8 +1031,9 @@ function printRacks() {
 function printPick(so) {
   const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id && (so === undefined || p.so_no === so));
   if (!rows.length) return toast('No picking tasks', 1);
+  const plan = pickPlan(rows);
   printWin('Pick list', `<h3>Pick list — ${esc(D.me.uid)} — ${new Date().toLocaleString()}</h3><table><tr><th>#</th><th>SO/Item</th><th>Locations (qty)</th><th>Pending</th><th>Picked ✔</th><th>QR</th></tr>${rows.map((p, i) => {
-    const f = pickLocs(p).map(l => `${esc(l.rack || 'Putaway area')} (${l.bal})`).join('<br>');
+    const f = plan.get(p.id).map(l => `${esc(l.rack || 'Putaway area')} (${l.take})`).join('<br>');
     return `<tr><td>${i + 1}</td><td>${key(p)}</td><td>${f || '—'}</td><td>${p.qty - p.picked}</td><td></td><td><div data-qr="${esc(p.so_no + '/' + p.item_no + '/' + (p.qty - p.picked))}"></div></td></tr>`; }).join('')}</table>`);
 }
 
@@ -1169,7 +1170,20 @@ function pickLocs(p) {
     m.get(k).bal += s.bal; });
   return [...m.values()].sort((a, b) => !a.rack - !b.rack);   // racks first, Putaway area last
 }
-const locText = a => [...new Set(a.flatMap(p => pickLocs(p).map(l => l.rack || 'Putaway area')))].join(', ') || '—';
+// only the locations needed to cover the pending qty (oldest stock first); take = qty to pick there
+function pickPlan(tasks) {
+  const used = {}, plan = new Map();
+  tasks.forEach(p => { let left = p.qty - p.picked; const a = [];
+    for (const l of pickLocs(p)) {
+      if (left <= 0) break;
+      const u = [p.so_no, p.item_no, l.rack].join('|'), take = Math.min(left, l.bal - (used[u] || 0));
+      if (take <= 0) continue;
+      used[u] = (used[u] || 0) + take; left -= take; a.push({ ...l, take });
+    }
+    plan.set(p.id, a); });
+  return plan;
+}
+const locText = a => [...new Set([...pickPlan(a).values()].flat().map(l => l.rack || 'Putaway area'))].join(', ') || '—';
 // checks one location entry; returns an error text or ''
 function locErr(p, l, q, scan) {
   if (!l) return 'This location has no stock now — refresh';
@@ -1217,12 +1231,13 @@ function renderPM() {
   const all = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id), open = all.filter(p => p.picked < p.qty);
   if (!open.length) { closePick(); toast('All picked for ' + PM + ' ✔ — now in Packing'); return; }
   const need = all.reduce((a, p) => a + p.qty, 0), got = all.reduce((a, p) => a + p.picked, 0), o = D.so.find(x => x.so_no === PM);
-  // one line per task per location; default qty is filled oldest stock first
+  // only the needed locations are listed (oldest stock first), walked in rack order
   const route = [];
+  const plan = pickPlan(open);
   open.forEach(p => {
-    const locs = pickLocs(p); let left = p.qty - p.picked;
+    const locs = plan.get(p.id);
     if (!locs.length) route.push({ p, l: null, def: 0 });
-    locs.forEach((l, j) => { const def = Math.min(left, l.bal); left -= def; route.push({ p, l, def, j, of: locs.length }); });
+    locs.forEach((l, j) => route.push({ p, l, def: l.take, j, of: locs.length }));
   });
   route.sort((a, b) => String((a.l && a.l.rack) || '~').localeCompare(String((b.l && b.l.rack) || '~'), undefined, { numeric: true }));
   const noted = new Set();
@@ -1238,7 +1253,7 @@ function renderPM() {
       <div class="pf"><small>Qty here</small><b>${l ? l.bal : 0}</b></div>`;
     if (!l) return head + `<span class="hint">${st.putLocked ? '' : 'No stock in any location for this SO + Item'}</span>${note}</div>`;
     return head + `<span class="ib">${l.rack ? `<label class="pf"><small>Scan rack</small><input id="k${l.key}" placeholder="${esc(l.rack)}" style="width:100px"></label>${cam('k' + l.key)}` : ''}
-      <label class="pf"><small>Qty to pick</small><input id="n${l.key}" type="number" min="1" max="${mx}" value="${def || ''}" style="width:84px" oninput="pickHint('${l.key}',${pend},${mx})"></label>
+      <label class="pf"><small>Qty to pick</small><input id="n${l.key}" type="number" min="1" max="${mx}" value="${def || ''}" style="width:84px" oninput="if (+this.value > ${mx}) this.value = ${mx}; pickHint('${l.key}',${pend},${mx})"></label>
       <button id="pb${l.key}" class="primary sm" onclick="pickLoc(${p.id},'${l.key}')">✔ Pick</button></span>
       <span id="ph${l.key}" class="hint"></span>${note}</div>`;
   }).join('');
