@@ -4,7 +4,6 @@
    - Module-wise permissions (users only see what they are allowed to)
    - Stock search
    - Delete with approval (everywhere)
-   - Short Close module (entry -> assign -> pick -> putaway back)
    - Inbound: by SO/Item OR by Material (scan option), optional Customer name
    - v9: Picking capped to stock (short pick keeps the rest pending), Putaway qty (partial putaway), Partial option removed, Back = Unassign
    - v10: mobile card tables, progress bars, table Excel export, rack master (racks table), icons
@@ -23,9 +22,9 @@ const mail = u => u.trim().toLowerCase() + '@fgwms.app';
 
 let PT = null, soft = false;
 let D, tab = 'Home', scanner, liveCh, liveTO, myTag, claimed = false;
-let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', scQ = '', pwQ = '';
+let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', pwQ = '';
 
-const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', 'Short Close':'🔁', Approvals:'✅', 'Recycle Bin':'♻️', Reports:'📊', Users:'👥' };
+const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', Approvals:'✅', 'Recycle Bin':'♻️', Reports:'📊', Users:'👥' };
 /* SAP-style line icons (inline SVG) */
 const SVGP = {
   'Home':'<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
@@ -36,7 +35,6 @@ const SVGP = {
   'Assign':'<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>',
   'Picking':'<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>',
   'Packing':'<line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
-  'Short Close':'<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
   'Approvals':'<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
   'Recycle Bin':'<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   'Reports':'<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
@@ -49,13 +47,13 @@ const SVGP = {
   user:'<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'
 };
 const ico = (n, z = 18) => `<svg class="ic" viewBox="0 0 24 24" width="${z}" height="${z}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${SVGP[n] || ''}</svg>`;
-const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Short Close','Approvals','Recycle Bin','Reports'];
+const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Approvals','Recycle Bin','Reports'];
 
 const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
 const isBoss = () => ['admin','superadmin','store'].includes(D.me.role);
 // button-level permissions (saved in the perms array as 'Module:Button')
 const ACT_PERMS = { 'Stock':['Edit','Delete'], 'Putaway':['Delete'], 'Sales Order':['Delete'], 'Assign':['Delete'],
-  'Picking':['Back','Reverse','Delete'], 'Packing':['Delete'], 'Short Close':['Delete'] };
+  'Picking':['Back','Reverse','Delete'], 'Packing':['Delete'] };
 const canDo = k => D.me.role === 'superadmin' || (D.me.perms || []).includes(k);
 const can = t => t === 'Home' ? true : t === 'Users' ? D.me.role === 'superadmin'
   : D.me.role === 'superadmin' || (D.me.perms || []).includes(t);
@@ -141,7 +139,7 @@ let wasSub = false;
 function goLive() {
   if (liveCh) return;
   const c = db.channel('ewms-live');
-  ['users','stock','so','picks','sc','dels','log'].forEach(t =>
+  ['users','stock','so','picks','dels','log'].forEach(t =>
     c.on('postgres_changes', { event: '*', schema: 'public', table: t }, x => onChange(t, x)));
   c.subscribe(st => {
     setStatus(st === 'SUBSCRIBED');
@@ -273,18 +271,21 @@ const rackInfo = p => {   // rack names only (no qty)
   return [...new Set(put.map(s => s.rack))].map(r => `<b>${esc(r)}</b>`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
 };
 const inPutaway = p => D.stock.some(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && !s.rack);
+// putaway-area stock can be picked only after an approved 'putpick' request for that pick task
+const putDel = (p, st) => D.dels.some(d => d.kind === 'putpick' && d.status === st && (d.row_id != null ? +d.row_id === p.id : String(d.info).startsWith('Putaway pick: ' + p.so_no + '/' + p.item_no + ' (')));
+const putNote = (p, q) => putDel(p, 'pending')
+  ? `<span class="hint" style="color:#b45309;font-weight:700">📥 ${q} qty is in the Putaway area — approval is pending, picking is possible after approval</span>`
+  : `<span class="hint" style="color:#b45309;font-weight:700">📥 ${q} qty is in the Putaway area — send an approval request first, picking is possible only after approval <button class="warn sm" onclick="putAsk(${p.id})">📨 Send approval</button></span>`;
 // stock picture for one pick task: SO qty, stock found (in racks), and what is locked by other tasks of the same SO/item
 function pickStock(p) {
   const so = D.so.find(o => o.id === p.so_id);
   const rows = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0);
   const racked = rows.filter(s => s.rack).reduce((a, s) => a + s.bal, 0), inPut = rows.filter(s => !s.rack).reduce((a, s) => a + s.bal, 0);
-  const found = racked + inPut;   // putaway stock is only pickable once the task is approved (task is listed in Picking only after approval)
+  const okPut = putDel(p, 'done'), found = racked + (okPut ? inPut : 0);   // putaway stock counts only after the putaway-pick approval
   const lock = [];
   D.picks.filter(x => x.id !== p.id && x.so_no === p.so_no && x.item_no === p.item_no && x.picked < x.qty)
     .forEach(x => lock.push(`Pick task (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - x.picked}`));
-  D.sc.filter(x => x.so_no === p.so_no && x.item_no === p.item_no && x.status !== 'done' && x.status !== 'picked')
-    .forEach(x => lock.push(`Short close (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - (x.picked || 0)}`));
-  return { soQty: so ? so.need : p.qty, found, racked, inPut, lock: lock.length ? lock.join('<br>') : '—' };
+  return { soQty: so ? so.need : p.qty, found, racked, inPut, putLocked: okPut ? 0 : inPut, lock: lock.length ? lock.join('<br>') : '—' };
 }
 const prog = (a, b) => `<span class="pbar" title="${a}/${b}"><i style="width:${b ? Math.min(100, a / b * 100) : 0}%"></i></span><small>${a}/${b}</small>`;
 const rackOk = r => !D.racks || !String(r || '').trim() || D.racks.includes(String(r).trim().toUpperCase());
@@ -318,20 +319,52 @@ function soStatus(o) {
   const s = [...new Set(ps.map(state))].join(', ');
   return !got ? 'No stock' : got < o.need ? `${s} (${o.need - got} short)` : s;
 }
+// stock position of one SO line (same SO no + Item no)
+function soStock(o) {
+  const picked = D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0);
+  const rows = D.stock.filter(s => s.so_no === o.so_no && s.item_no === o.item_no && s.bal > 0);
+  const racked = rows.filter(s => s.rack).reduce((a, s) => a + s.bal, 0), bal = rows.reduce((a, s) => a + s.bal, 0);
+  const pend = Math.max(0, o.need - picked), canPick = Math.min(pend, bal);
+  return { picked, rows, racked, inPut: bal - racked, bal, pend, canPick, short: pend - canPick };
+}
+function soStockCell(o) {
+  const x = soStock(o);
+  if (!x.pend) return '<span class="badge b-green">Fully picked</span>';
+  const c = !x.short ? 'green' : x.canPick ? 'amber' : 'red';
+  return `<span class="badge b-${c}">${x.canPick} of ${x.pend} available${x.short ? `, ${x.short} short` : ''}</span>`;
+}
+function soView(id) {
+  const o = D.so.find(v => v.id === id); if (!o) return;
+  const x = soStock(o), tasks = D.picks.filter(p => p.so_id === o.id);
+  const line = (a, b) => `<tr><td style="text-align:left;width:auto">${a}</td><td><b>${b}</b></td></tr>`;
+  const w = overlay(`<div style="background:#fff;color:#1b2a3d;border-radius:6px;padding:14px;width:460px;max-width:100%;max-height:90vh;overflow:auto">
+    <h3 style="margin:0 0 8px">SO ${esc(o.so_no)} / ${esc(o.item_no)} (${cust(o)})</h3>
+    <table><tbody>${line('Order qty', o.need)}${line('Already picked', x.picked)}${line('Pending', x.pend)}
+      ${line('Stock in racks', x.racked)}${line('Stock in putaway area', x.inPut)}
+      ${line('Picking possible', x.canPick)}${line('Short', x.short)}
+      ${line('Qty in pick tasks', tasks.reduce((a, p) => a + p.qty, 0))}</tbody></table>
+    <p class="hint">Rack wise stock: ${x.rows.length ? x.rows.map(s => `${s.rack ? esc(s.rack) : 'Putaway area'} = ${s.bal}`).join(', ') : 'No stock'}</p>
+    <p class="hint">Pick tasks: ${tasks.length ? tasks.map(p => `${p.picker ? uname(p.picker) : 'unassigned'} ${p.picked}/${p.qty} (${state(p)})`).join(', ') : 'None'}</p>
+    <button class="primary">Close</button></div>`);
+  w.querySelector('button').onclick = () => w.remove();
+}
+function stockExcel() {
+  save({ Stock: [['SO', 'Item', 'Material', 'Stock no', 'Customer', 'Received', 'Balance', 'Rack', 'Date'],
+    ...D.stock.filter(s => s.bal > 0).map(s => [s.so_no || '', s.item_no || '', s.mat || '', s.stkno || '', s.cust || '', s.qty, s.bal, s.rack || 'Putaway pending', s.d])] },
+    'nirax_stock_' + new Date().toISOString().slice(0, 10));
+}
 // an SO can be deleted only while no picker is assigned and nothing is picked
 const soLocked = o => D.picks.some(p => p.so_id === o.id && (p.picker || p.picked > 0));
-const kindName = d => ({ partial: 'Partial pick', reverse: 'Pick reverse' }[d.kind] || 'Delete');
-const scState = s => ({ assign: 'Assign pending', picking: 'Picking', picked: 'Putaway pending', done: 'Done' }[s] || s);
+const kindName = d => ({ partial: 'Partial pick', reverse: 'Pick reverse', putpick: 'Putaway pick' }[d.kind] || 'Delete');
 
 /* ---------------- sidebar ---------------- */
-const NAV = [['', ['Home']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing', 'Short Close']], ['Control', ['Approvals', 'Recycle Bin', 'Reports', 'Users']]];
+const NAV = [['', ['Home']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing']], ['Control', ['Approvals', 'Recycle Bin', 'Reports', 'Users']]];
 function navHtml() {
   const c = {
     'Putaway': D.stock.filter(s => !s.rack).length,
     'Assign': D.picks.filter(p => p.picked < p.qty && !p.picker).length,
     'Picking': D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id).length,
     'Packing': D.picks.filter(p => p.packed < p.picked).length,
-    'Short Close': D.sc.filter(s => s.status !== 'done').length,
     'Approvals': D.dels.filter(d => d.status === 'pending').length
   };
   return NAV.map(([g, items]) => {
@@ -367,7 +400,6 @@ function show(t) {
       ['SO lines', D.so.length, '🧾', 'Sales Order', 'teal'],
       ['Picking pending', D.picks.filter(p => p.picked < p.qty).length, '🛒', 'Picking', 'amber'],
       ['Packing pending', D.picks.filter(p => p.packed < p.picked).length, '📦', 'Packing', 'orange'],
-      ['Short close', D.sc.filter(s => s.status !== 'done').length, '🔁', 'Short Close', 'pink'],
       ['Approvals', D.dels.filter(d => d.status === 'pending').length, '✅', 'Approvals', 'red']
     ].filter(x => can(x[3]));
     m.innerHTML = `<div class="tiles">${tiles.map(([n, v, i, t, c]) =>
@@ -387,10 +419,6 @@ function show(t) {
       live.forEach(s => { const k = s.so_no + '\u0001' + s.item_no; if (s.so_no && picked[k]) { dq.set(s.id, picked[k]); delete picked[k]; } });
       // stock status: where is this stock right now?
       const stStatus = s => {
-        if (s.so_no) {
-          const sc = D.sc.find(x => x.so_no === s.so_no && x.item_no === s.item_no && x.status !== 'done');
-          if (sc) return badge('Short close — ' + scState(sc.status));
-        }
         if (!s.rack) return badge('In Putaway');
         const ps = s.so_no ? D.picks.filter(p => p.so_no === s.so_no && p.item_no === s.item_no) : [];
         if (ps.some(p => p.picked < p.qty)) return badge(ps.some(p => p.picked < p.qty && p.picker) ? 'In Picking' : 'Picking — assign pending');
@@ -401,6 +429,7 @@ function show(t) {
       };
       const rows = live.filter(s => match(s, stockQ));
       list = panel(`Stock (${rows.length})`, `
+        <div class="btns" style="margin:0 0 8px"><button class="primary" onclick="stockExcel()">⬇ Download stock (Excel)</button></div>
         <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / customer / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
         ${table(['Item', 'Customer', 'Received', 'Balance', 'Dispatch qty', 'Status', 'Rack', 'Date', 'Edit', 'Del'],
           rows.map(s => [key(s), cust(s), s.qty, s.bal, dq.get(s.id) || 0, stStatus(s), s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
@@ -410,8 +439,9 @@ function show(t) {
       <div class="modes">
         <label class="mode"><input type="radio" name="mode" ${mode === 'so' ? 'checked' : ''} onchange="setMode('${stock ? 'st' : 'ib'}','so')">🧾 Inbound by SO / Item</label>
         <label class="mode"><input type="radio" name="mode" ${mode === 'mat' ? 'checked' : ''} onchange="setMode('${stock ? 'st' : 'ib'}','mat')">📦 Inbound by Material</label>
+        ${!stock && can('Putaway') ? `<label class="mode"><input type="checkbox" ${directPw ? 'checked' : ''} onchange="setDirect(this.checked)">⚡ Direct Putaway (rack now)</label>` : ''}
       </div>
-      <div class="scroll"><table id="sheet"><tr>${head}<th>Customer name (optional)</th><th>Qty</th>${stock ? '<th>Rack</th>' : ''}</tr></table></div>
+      <div class="scroll"><table id="sheet"><tr>${head}<th>Customer name (optional)</th><th>Qty</th>${rackCol() ? '<th>Rack</th>' : ''}</tr></table></div>
       <div class="btns"><button onclick="addRow()">➕ Row</button><button class="primary" onclick="saveSheet()">💾 Save</button>
         <button title="Upload or take one or many photos — AI fills all boxes" onclick="aiAll()">🤖 AI upload (all fields)</button></div>
       <p class="hint">📤 Photo under a box reads only that box. 🤖 AI upload reads everything from one or many photos. Always check the filled values before Save.</p>
@@ -443,8 +473,8 @@ function show(t) {
       <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="cu" placeholder="Customer name (optional)"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
       + panel(`Order status (${rows.length})`, `
         <input id="sosq" class="search" placeholder="🔍 Search SO / item / customer" value="${esc(soQ)}" oninput="setQ(this,'so')">
-        ${table(['SO/Item', 'Customer', 'Virtual qty', 'Picked qty', 'Status', 'Date', 'Del'],
-          rows.map(o => [key(o), cust(o), o.need, prog(D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), o.need), badge(soStatus(o)), o.d, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
+        ${table(['SO/Item', 'Customer', 'Virtual qty', 'Picked qty', 'Stock', 'Status', 'Date', 'View', 'Del'],
+          rows.map(o => [key(o), cust(o), o.need, prog(D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), o.need), soStockCell(o), badge(soStatus(o)), o.d, `<button class="sm" onclick="soView(${o.id})">View</button>`, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
   }
 
   else if (tab === 'Assign') {
@@ -482,29 +512,6 @@ function show(t) {
         `<button class="primary sm" onclick="packIt(${p.id})">📦 Packed</button>`, delBtn('pick', p.id)])));
   }
 
-  else if (tab === 'Short Close') {
-    const rows = D.sc.filter(s => !scQ || [s.so_no, s.item_no, s.cust, s.status, s.d].join(' ').toUpperCase().includes(scQ.trim().toUpperCase()));
-    const pickers = D.users.filter(u => u.role !== 'pending');
-    m.innerHTML = panel('Short close entry (SO + item + customer name)', `
-      <div class="ib"><input id="scso" placeholder="SO no">${cam('scso')}<input id="scit" placeholder="Item no">${cam('scit')}<input id="sccu" placeholder="Customer name"><input id="scqn" type="number" placeholder="Qty (blank = auto)"><button class="primary" onclick="scAdd()">✅ Submit</button></div>
-      <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_sc_add')"></label>
-        <button onclick="save({Data:[['SO','Item','Customer name','Qty (optional)'],['SO001','ITEM-01','ABC Traders','']]},'shortclose_format')">⬇ Format</button></div>
-      <p class="hint">After Submit, the entry is <b>ready for picker assignment</b> → assign a picker → pick (scan rack) → putaway back (scan rack) → the item returns to stock. If Qty is blank, the pending qty of the SO is used automatically.</p>`)
-      + panel(`Short close record (${rows.length})`, `
-        <input id="scsq" class="search" placeholder="🔍 Search SO / item / customer" value="${esc(scQ)}" oninput="setQ(this,'sc')">
-        ${table(['SO/Item', 'Customer', 'Qty', 'Status', 'Picker', 'Pick rack', 'Put rack', 'Date', 'Action', 'Del'],
-          rows.map(s => {
-            let a = '';
-            if (s.status === 'assign' && isBoss())
-              a = `<select onchange="act('w_sc_assign',{p:${s.id},p_user:this.value})"><option value="" disabled selected>Assign picker</option>${pickers.map(u => `<option value="${u.id}">${esc(u.uid)}</option>`).join('')}</select>`;
-            else if (s.status === 'picking' && (isBoss() || s.picker === D.me.id))
-              a = `<span class="ib"><input id="pk${s.id}" placeholder="Scan rack">${cam('pk' + s.id)}<input id="qn${s.id}" type="number" value="${s.qty}" style="width:80px"><button class="primary sm" onclick="scPick(${s.id})">🛒 Pick</button></span>`;
-            else if (s.status === 'picked' && isBoss())
-              a = `<span class="ib"><input id="pu${s.id}" placeholder="Scan rack">${cam('pu' + s.id)}<button class="primary sm" onclick="act('w_sc_put',{p:${s.id},p_rack:$('pu${s.id}').value})">📥 Putaway</button></span>`;
-            return [key(s), esc(s.cust || '—'), s.qty, badge(scState(s.status)), s.picker ? uname(s.picker) : '—',
-              s.rack ? esc(s.rack) : '—', s.put_rack ? esc(s.put_rack) : '—', s.d, a || '—', delBtn('sc', s.id)];
-          }))}`);
-  }
 
   else if (tab === 'Approvals') {
     const pend = D.dels.filter(d => d.status === 'pending'), done = D.dels.filter(d => d.status !== 'pending');
@@ -527,7 +534,7 @@ function show(t) {
   else if (tab === 'Reports') {
     m.innerHTML = panel('Date-wise report', `
       <div class="ib">From <input id="f" type="date" onchange="report()"> To <input id="to" type="date" onchange="report()">
-        <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>SHORTCLOSE</option><option>SC ASSIGN</option><option>SC PICK</option><option>SC PUTAWAY</option><option>USER DELETE</option><option>RESTORE</option><option>PICK PARTIAL</option><option>PICK BACK</option><option>PICK REVERSE</option><option>STOCK EDIT</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
+        <select id="ty" onchange="report()"><option>All</option><option>RECEIVED</option><option>PUTAWAY</option><option>SO ENTRY</option><option>ASSIGN</option><option>PICKED</option><option>PACKED</option><option>USER DELETE</option><option>RESTORE</option><option>PICK PARTIAL</option><option>PICK BACK</option><option>PICK REVERSE</option><option>STOCK EDIT</option><option>DEL REQ</option><option>DELETE</option><option>DEL REJECT</option><option>SO STATUS</option></select>
         <button class="primary" onclick="save({Data:rep},'report')">📊 Excel download</button>${isAdmin() ? '<button onclick="backup()">💾 Full backup (Excel)</button>' : ''}</div>
       <div id="out"></div>`);
     report();
@@ -574,13 +581,16 @@ async function newUser() {
 }
 
 /* ---------------- inbound / stock entry ---------------- */
+let directPw = false;
+const rackCol = () => tab === 'Stock' || (tab === 'Inbound' && directPw && can('Putaway'));
+function setDirect(on) { directPw = on; show(tab); }
 function setMode(w, v) { if (w === 'st') stMode = v; else ibMode = v; show(tab); }
 let n = 0;
 function addRow() {
   const sh = $('sheet'); if (!sh) return;
   const i = ++n, r = sh.insertRow(); r.dataset.n = i;
   const cu = `<td><input id="cu${i}" placeholder="Customer name"><br>${aiBtn('cu' + i, 'cust')}</td>`;
-  const rack = tab === 'Stock' ? `<td><input id="x${i}" placeholder="Rack">${cam('x' + i)}<br>${aiBtn('x' + i, 'rack')}</td>` : '';
+  const rack = rackCol() ? `<td><input id="x${i}" placeholder="Rack">${cam('x' + i)}<br>${aiBtn('x' + i, 'rack')}</td>` : '';
   r.innerHTML = (tab === 'Stock' ? stMode : ibMode) === 'so'
     ? `<td><input id="s${i}" placeholder="SO no">${cam('s' + i)}<br>${aiBtn('s' + i, 'so')}</td><td><input id="i${i}" placeholder="Item no"><br>${aiBtn('i' + i, 'item')}</td>${cu}<td><input id="c${i}" type="number" placeholder="Qty"><br>${aiBtn('c' + i, 'qty')}</td>${rack}`
     : `<td><input id="m${i}" placeholder="Material description">${cam('m' + i)}<br>${aiBtn('m' + i, 'mat')}</td><td><input id="t${i}" placeholder="Stock no">${cam('t' + i)}<br>${aiBtn('t' + i, 'stkno')}</td>${cu}<td><input id="n${i}" type="number" placeholder="Qty"><br>${aiBtn('n' + i, 'qty')}</td>${rack}`;
@@ -718,6 +728,9 @@ async function saveSheet() {
       ? { so: $('s' + i).value.trim(), item: $('i' + i).value.trim(), cust: cv(i), qty: +$('c' + i).value, rack: ($('x' + i) || {}).value || '' }
       : { mat: $('m' + i).value.trim(), stkno: $('t' + i).value.trim(), cust: cv(i), qty: +$('n' + i).value, rack: ($('x' + i) || {}).value || '' });
   if (!p.length) return toast('Fill at least one complete row', 1);
+  if (tab === 'Inbound' && rackCol() && p.some(x => !x.rack.trim())) return toast('Direct Putaway: enter / scan the rack in every row', 1);
+  const bad = p.find(x => !rackOk(x.rack));
+  if (bad) return toast(`Rack "${bad.rack}" is not in the rack master`, 1);
   const big = p.find(x => x.qty >= 5000);
   if (big && !confirm(`Qty ${big.qty} is very large — are you sure?`)) return;
   const c = await act('w_receive_c', { p });
@@ -727,17 +740,6 @@ async function soAdd() {
   if (!$('so').value.trim() || !$('it').value.trim()) return toast('Enter SO no and Item no', 1);
   const c = await act('w_upload_c', { p: [{ so: $('so').value.trim(), item: $('it').value.trim(), cust: $('cu').value.trim(), qty: +$('q').value || 0 }] });
   if (c !== null) c > 0 ? toast(c + ' SO line saved') : toast('Not saved — check the qty or a duplicate entry', 1);
-}
-
-/* ---------------- short close ---------------- */
-async function scAdd() {
-  if (!$('scso').value.trim() || !$('scit').value.trim()) return toast('Enter SO no and Item no', 1);
-  const c = await act('w_sc_add', { p: [{ so: $('scso').value.trim(), item: $('scit').value.trim(), cust: $('sccu').value.trim(), qty: +$('scqn').value || 0 }] });
-  if (c !== null) toast('Short close entry is ready — assign a picker');
-}
-async function scPick(id) {
-  const c = await act('w_sc_pick', { p: id, p_rack: $('pk' + id).value, p_qty: +$('qn' + id).value });
-  if (c !== null) toast('Short close picked — the qty now shows in Stock (Putaway pending), please do the putaway');
 }
 
 /* ---------------- actions with confirmation ---------------- */
@@ -760,7 +762,6 @@ function backup() {
     'Stock': pk(D.stock, ['id', 'so_no', 'item_no', 'mat', 'stkno', 'cust', 'qty', 'bal', 'rack', 'd']),
     'Sales Order': pk(D.so, ['id', 'so_no', 'item_no', 'cust', 'need', 'd']),
     'Picks': pk(D.picks, ['id', 'so_id', 'so_no', 'item_no', 'qty', 'picked', 'packed', 'approved', 'picker', 'rack']),
-    'Short Close': pk(D.sc, ['id', 'so_no', 'item_no', 'cust', 'qty', 'picked', 'status', 'rack', 'put_rack', 'picker', 'd']),
     'Approvals': pk(D.dels, ['id', 'kind', 'tab', 'info', 'note', 'status', 'by_uid', 'at', 'act_at']),
     'Recycle Bin': pk(D.trash, ['id', 'tab', 'info', 'note', 'req_by', 'del_by', 'at', 'restored']),
     'Log': pk(D.log, ['id', 'd', 'at', 'action', 'so_no', 'item_no', 'qty', 'rack', 'uid'])
@@ -773,6 +774,7 @@ async function pickSubmit(id, pending, max) {
   const q = +$('n' + id).value;
   if (!(q > 0)) return toast('Enter the qty', 1);
   if (q > pending) return toast(`Qty cannot be more than pending (${pending})`, 1);
+  if (max <= 0 && pickStock(D.picks.find(x => x.id === id) || {}).putLocked > 0) return toast('Stock is in the Putaway area — send an approval request first', 1);
   if (max <= 0) return toast('No stock found for this SO + Item (stock must have the same SO no and Item no) — check the Stock screen', 1);
   if (q > max) return toast(`Only ${max} available in stock — you cannot pick more`, 1);
   if (!rackOk($('k' + id).value)) return toast(`Rack "${$('k' + id).value}" is not in the rack master`, 1);
@@ -840,7 +842,7 @@ async function delReq(t, id) {
 /* ---------------- search (re-render + restore cursor) ---------------- */
 function setQ(el, which) {
   const v = el.value;
-  if (which === 'stock') stockQ = v; else if (which === 'so') soQ = v; else if (which === 'sc') scQ = v; else pwQ = v;
+  if (which === 'stock') stockQ = v; else if (which === 'so') soQ = v; else pwQ = v;
   show(tab);
   const e = $(el.id);
   if (e) { e.focus(); try { e.setSelectionRange(v.length, v.length); } catch (err) {} }
@@ -876,7 +878,6 @@ async function excel(input, fn) {
   });
   let rows;
   if (fn === 'w_upload') rows = p.filter(r => r.so).map(r => ({ so: r.so, item: r.item, cust: r.cust, qty: r.qty }));
-  else if (fn === 'w_sc_add') rows = p.filter(r => r.so && r.item).map(r => ({ so: r.so, item: r.item, cust: r.cust, qty: r.qty }));
   else rows = p.map(r => r.mat ? { mat: r.mat, stkno: r.stkno, cust: r.cust, qty: r.qty, rack: r.rack } : { so: r.so, item: r.item, cust: r.cust, qty: r.qty, rack: r.rack }).filter(r => r.mat || r.so);
   if (!rows.length) return toast('No matching columns found — download the Format file and fill it in the same format', 1);
   const rpc = { w_receive: 'w_receive_c', w_upload: 'w_upload_c' }[fn] || fn;
@@ -1001,7 +1002,7 @@ function toggleDark() {
 
 /* ---- scan -> jump to qty box ---- */
 function scanNext(id) {
-  const map = [[/^k(\d+)$/, 'n'], [/^r(\d+)$/, 'pq'], [/^pk(\d+)$/, 'qn']];
+  const map = [[/^k(\d+(?:_\w+)?)$/, 'n'], [/^r(\d+)$/, 'pq'], [/^pk(\d+)$/, 'qn']];
   for (const [re, nx] of map) { const m = re.exec(id); if (m) { const e = $(nx + m[1]); if (e) { e.focus(); try { e.select(); } catch (x) {} } return; } }
 }
 
@@ -1030,9 +1031,9 @@ function printRacks() {
 function printPick(so) {
   const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id && (so === undefined || p.so_no === so));
   if (!rows.length) return toast('No picking tasks', 1);
-  printWin('Pick list', `<h3>Pick list — ${esc(D.me.uid)} — ${new Date().toLocaleString()}</h3><table><tr><th>#</th><th>SO/Item</th><th>Rack (FIFO)</th><th>Pending</th><th>Picked ✔</th><th>QR</th></tr>${rows.map((p, i) => {
-    const f = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)))[0];
-    return `<tr><td>${i + 1}</td><td>${key(p)}</td><td>${f ? esc(f.rack) : '—'}</td><td>${p.qty - p.picked}</td><td></td><td><div data-qr="${esc(p.so_no + '/' + p.item_no + '/' + (p.qty - p.picked))}"></div></td></tr>`; }).join('')}</table>`);
+  printWin('Pick list', `<h3>Pick list — ${esc(D.me.uid)} — ${new Date().toLocaleString()}</h3><table><tr><th>#</th><th>SO/Item</th><th>Locations (qty)</th><th>Pending</th><th>Picked ✔</th><th>QR</th></tr>${rows.map((p, i) => {
+    const f = pickLocs(p).map(l => `${esc(l.rack || 'Putaway area')} (${l.bal})`).join('<br>');
+    return `<tr><td>${i + 1}</td><td>${key(p)}</td><td>${f || '—'}</td><td>${p.qty - p.picked}</td><td></td><td><div data-qr="${esc(p.so_no + '/' + p.item_no + '/' + (p.qty - p.picked))}"></div></td></tr>`; }).join('')}</table>`);
 }
 
 /* ---- notifications ---- */
@@ -1154,8 +1155,41 @@ body.dark .pmw,body.dark .pc2,body.dark .pl{background:#16212f}body.dark .pmf,bo
 let PM = null;
 const pickGroups = () => { const g = {}; D.picks.filter(p => p.approved && p.picker === D.me.id).forEach(p => (g[p.so_no] = g[p.so_no] || []).push(p)); return Object.entries(g).filter(([, a]) => a.some(p => p.picked < p.qty)); };
 const fifoRack = p => { const r = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id)[0]; return r ? r.rack : (p.rack || ''); };
-const custOf = so => ((D.so.find(x => x.so_no === so && x.cust) || {}).cust) || ((D.stock.find(x => x.so_no === so && x.cust) || {}).cust) || ((D.sc.find(x => x.so_no === so && x.cust) || {}).cust) || '';
+const custOf = so => ((D.so.find(x => x.so_no === so && x.cust) || {}).cust) || ((D.stock.find(x => x.so_no === so && x.cust) || {}).cust) || '';
 const lineMx = p => Math.min(p.qty - p.picked, pickStock(p).found);
+
+// every location holding this SO + Item (oldest first). rack '' = Putaway area (only after approval)
+const rkN = r => String(r || '').trim().toUpperCase();
+function pickLocs(p) {
+  const rows = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0)
+    .sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id);
+  const okPut = putDel(p, 'done'), m = new Map();
+  rows.forEach(s => { const k = rkN(s.rack); if (!k && !okPut) return;
+    if (!m.has(k)) m.set(k, { rack: k, bal: 0, key: p.id + '_' + (k.replace(/[^A-Z0-9]/g, c => '_' + c.charCodeAt(0)) || '_P') });
+    m.get(k).bal += s.bal; });
+  return [...m.values()].sort((a, b) => !a.rack - !b.rack);   // racks first, Putaway area last
+}
+const locText = a => [...new Set(a.flatMap(p => pickLocs(p).map(l => l.rack || 'Putaway area')))].join(', ') || '—';
+// checks one location entry; returns an error text or ''
+function locErr(p, l, q, scan) {
+  if (!l) return 'This location has no stock now — refresh';
+  if (l.rack && !rkN(scan)) return `Scan / enter rack ${l.rack}`;
+  if (l.rack && rkN(scan) !== l.rack) return `Wrong location "${scan}" — pick only from ${l.rack}`;
+  if (q > l.bal) return `${l.rack || 'Putaway area'}: only ${l.bal} available`;
+  return '';
+}
+async function pickLoc(id, key) {
+  const p = D.picks.find(x => x.id === id); if (!p) return;
+  const l = pickLocs(p).find(x => x.key === key), q = +($('n' + key) || {}).value, pend = p.qty - p.picked;
+  if (!(q > 0)) return toast('Enter the qty', 1);
+  if (q > pend) return toast(`Qty cannot be more than pending (${pend})`, 1);
+  const err = locErr(p, l, q, ($('k' + key) || {}).value || ''); if (err) return toast(err, 1);
+  if (!confirm(`Pick ${q} from ${l.rack || 'Putaway area'}?` + (q < pend ? ` ${pend - q} will stay pending.` : ''))) return;
+  if (await act('w_pick', { p: id, p_rack: l.rack, p_qty: q }) !== null) {
+    ['n', 'k'].forEach(x => { const e = $(x + key); if (e) e.value = e.defaultValue; });
+    renderPM(); toast(q < pend ? `${q} picked — ${pend - q} still pending` : `${q} picked — pick done`);
+  }
+}
 
 // replaces the picking table with small cards (tap a card = open the picking window); everything else on the screen stays
 function pickSwap() {
@@ -1164,10 +1198,10 @@ function pickSwap() {
   G.forEach(([, a]) => a.forEach(p => { need += p.qty; got += p.picked; avail += lineMx(p); }));
   const cards = G.map(([so, a]) => {
     const open = a.filter(p => p.picked < p.qty), n = a.reduce((x, p) => x + p.qty, 0), g = a.reduce((x, p) => x + p.picked, 0);
-    const stt = open.every(p => lineMx(p) <= 0) ? 'No stock' : open.some(p => lineMx(p) < p.qty - p.picked) ? 'Short stock — pending' : 'Ready';
+    const stt = open.every(p => lineMx(p) <= 0) ? (open.some(p => pickStock(p).putLocked > 0) ? 'Putaway — approval needed' : 'No stock') : open.some(p => lineMx(p) < p.qty - p.picked) ? 'Short stock — pending' : 'Ready';
     const o = D.so.find(x => x.so_no === so);
     const pendN = n - g, can = open.reduce((x, p) => x + lineMx(p), 0);
-    return `<div class="pc2" data-so="${esc(so)}" onclick="openPick(this.dataset.so)"><div class="pc2h"><span><small>SO No</small><br><b>${esc(so)}</b></span>${badge(stt)}</div><div class="pc2c"><small>Customer</small> <b>${esc(custOf(so) || '—')}</b></div><div class="pc2c"><small>Items</small> <b>${a.slice(0, 3).map(p => esc(p.item_no)).join(', ')}${a.length > 3 ? ' +' + (a.length - 3) + ' more' : ''}</b></div>
+    return `<div class="pc2" data-so="${esc(so)}" onclick="openPick(this.dataset.so)"><div class="pc2h"><span><small>SO No</small><br><b>${esc(so)}</b></span>${badge(stt)}</div><div class="pc2c"><small>Customer</small> <b>${esc(custOf(so) || '—')}</b></div><div class="pc2c"><small>Location</small> <b>${esc(locText(open))}</b></div><div class="pc2c"><small>Items</small> <b>${a.slice(0, 3).map(p => esc(p.item_no)).join(', ')}${a.length > 3 ? ' +' + (a.length - 3) + ' more' : ''}</b></div>
       <div class="pcg"><div><small>Items</small><b>${a.length}</b></div><div><small>Required</small><b>${n}</b></div><div><small>Picked</small><b>${g}</b></div><div><small>Pending</small><b>${pendN}</b></div><div><small>Can pick now</small><b>${can}</b></div></div>${prog(g, n)}</div>`;
   }).join('');
   const d = document.createElement('div');
@@ -1183,23 +1217,33 @@ function renderPM() {
   const all = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id), open = all.filter(p => p.picked < p.qty);
   if (!open.length) { closePick(); toast('All picked for ' + PM + ' ✔ — now in Packing'); return; }
   const need = all.reduce((a, p) => a + p.qty, 0), got = all.reduce((a, p) => a + p.picked, 0), o = D.so.find(x => x.so_no === PM);
-  const route = [...open].sort((a, b) => String(fifoRack(a)).localeCompare(String(fifoRack(b)), undefined, { numeric: true }));
-  const lines = route.map((p, i) => {
-    const st = pickStock(p), pend = p.qty - p.picked, mx = Math.min(pend, st.found), r = fifoRack(p);
-    return `<div class="pl"><span class="pn">${i + 1}</span>
-      <div class="pf"><small>Rack</small><b class="pr">📍 ${esc(r || '—')}</b></div>
+  // one line per task per location; default qty is filled oldest stock first
+  const route = [];
+  open.forEach(p => {
+    const locs = pickLocs(p); let left = p.qty - p.picked;
+    if (!locs.length) route.push({ p, l: null, def: 0 });
+    locs.forEach((l, j) => { const def = Math.min(left, l.bal); left -= def; route.push({ p, l, def, j, of: locs.length }); });
+  });
+  route.sort((a, b) => String((a.l && a.l.rack) || '~').localeCompare(String((b.l && b.l.rack) || '~'), undefined, { numeric: true }));
+  const noted = new Set();
+  const lines = route.map(({ p, l, def, j, of }, i) => {
+    const st = pickStock(p), pend = p.qty - p.picked, mx = l ? Math.min(pend, l.bal) : 0;
+    const note = st.putLocked && !noted.has(p.id) && noted.add(p.id) ? putNote(p, st.putLocked) : '';
+    const head = `<div class="pl"><span class="pn">${i + 1}</span>
+      <div class="pf"><small>Location${of > 1 ? ` ${j + 1} of ${of}` : ''}</small><b class="pr">📍 ${esc(l ? l.rack || 'Putaway area' : '—')}</b></div>
       <div class="pf"><small>SO No</small><b>${esc(p.so_no)}</b></div>
       <div class="pf pi"><small>Item / Material</small><b>${esc(p.item_no)}</b></div>
       <div class="pf"><small>Customer</small><b>${esc(custOf(p.so_no) || '—')}</b></div>
       <div class="pf"><small>To pick</small><b>${pend}</b></div>
-      <div class="pf"><small>Stock found</small><b>${st.found}</b></div>
-      <span class="ib"><label class="pf"><small>Scan rack</small><input id="k${p.id}" placeholder="Rack" style="width:100px"></label>${cam('k' + p.id)}
-      <label class="pf"><small>Qty to pick</small><input id="n${p.id}" type="number" min="1" max="${mx}" value="${mx > 0 ? mx : ''}" style="width:84px" oninput="pickHint(${p.id},${pend},${mx})"></label>
-      <button id="pb${p.id}" class="primary sm" onclick="pickSubmit(${p.id},${pend},${mx})">${mx < pend ? '◐ Pick (short)' : '✔ Pick'}</button></span>
-      <span id="ph${p.id}" class="hint">${mx <= 0 ? 'Stock found 0 — no stock with this SO + Item' : mx < pend ? `Stock is only ${st.found} — you can pick ${mx}, ${pend - mx} stays pending` : ''}</span></div>`;
+      <div class="pf"><small>Qty here</small><b>${l ? l.bal : 0}</b></div>`;
+    if (!l) return head + `<span class="hint">${st.putLocked ? '' : 'No stock in any location for this SO + Item'}</span>${note}</div>`;
+    return head + `<span class="ib">${l.rack ? `<label class="pf"><small>Scan rack</small><input id="k${l.key}" placeholder="${esc(l.rack)}" style="width:100px"></label>${cam('k' + l.key)}` : ''}
+      <label class="pf"><small>Qty to pick</small><input id="n${l.key}" type="number" min="1" max="${mx}" value="${def || ''}" style="width:84px" oninput="pickHint('${l.key}',${pend},${mx})"></label>
+      <button id="pb${l.key}" class="primary sm" onclick="pickLoc(${p.id},'${l.key}')">✔ Pick</button></span>
+      <span id="ph${l.key}" class="hint"></span>${note}</div>`;
   }).join('');
   const rows = all.map(p => { const pend = p.qty - p.picked, f = pickStock(p).found, mx = Math.min(pend, f);
-    return `<tr><td>${esc(p.item_no)}</td><td>${p.qty}</td><td>${pend > 0 ? f : '—'}</td><td>${p.picked}</td><td>${badge(pend <= 0 ? 'Done' : mx <= 0 ? 'No stock' : mx < pend ? 'Short stock — pending' : 'Ready')}</td></tr>`; }).join('');
+    return `<tr><td>${esc(p.item_no)}</td><td>${p.qty}</td><td>${pend > 0 ? f : '—'}</td><td>${p.picked}</td><td>${badge(pend <= 0 ? 'Done' : mx <= 0 ? (pickStock(p).putLocked ? 'Putaway — approval needed' : 'No stock') : mx < pend ? 'Short stock — pending' : 'Ready')}</td></tr>`; }).join('');
   el.innerHTML = `<div class="pmw"><div class="pmt"><span>Picking — SO ${esc(PM)}${custOf(PM) ? ' • ' + esc(custOf(PM)) : ''}</span><button onclick="closePick()">✖</button></div><div class="pmb">
     <div class="pmh"><div class="pf"><small>SO No</small><b>${esc(PM)}</b></div><div class="pf"><small>Customer</small><b>${esc(custOf(PM) || '—')}</b></div><div>${prog(got, need)} ${need ? Math.round(got / need * 100) : 0}%</div></div>
     <div class="pmsec">🚶 Pick Route (walk in this order)</div>${lines}
@@ -1209,16 +1253,20 @@ function renderPM() {
 }
 // Submit Picking = the same w_pick for every line (qty + rack as typed)
 async function pickAll() {
-  const lines = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id && p.picked < p.qty), jobs = [];
+  const lines = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id && p.picked < p.qty), jobs = [], used = {};
   for (const p of lines) {
-    const e = $('n' + p.id), q = e ? +e.value : 0; if (!(q > 0)) continue;
-    const mx = lineMx(p), rk = ($('k' + p.id) || {}).value || '';
-    if (q > mx) return toast(`${p.item_no}: only ${mx} can be picked`, 1);
-    if (!rackOk(rk)) return toast(`Rack "${rk}" is not in the rack master`, 1);
-    jobs.push({ id: p.id, rk, q });
+    let sum = 0;
+    for (const l of pickLocs(p)) {
+      const e = $('n' + l.key), q = e ? +e.value : 0; if (!(q > 0)) continue;
+      const u = [p.so_no, p.item_no, l.rack].join('\u0001'); used[u] = (used[u] || 0) + q; sum += q;
+      const err = locErr(p, l, used[u], ($('k' + l.key) || {}).value || '');
+      if (err) return toast(`${p.item_no}: ${err}`, 1);
+      jobs.push({ id: p.id, rk: l.rack, q });
+    }
+    if (sum > p.qty - p.picked) return toast(`${p.item_no}: total qty ${sum} is more than pending (${p.qty - p.picked})`, 1);
   }
   if (!jobs.length) return toast('Nothing to submit — enter the qty', 1);
-  if (!confirm(`Submit picking for ${jobs.length} line(s)? It will be deducted from stock.`)) return;
+  if (!confirm(`Submit picking for ${jobs.length} location line(s)? It will be deducted from stock.`)) return;
   let n = 0; for (const j of jobs) { if (await act('w_pick', { p: j.id, p_rack: j.rk, p_qty: j.q }) === null) break; n++; }
   if (n) toast(n + ' line(s) picked');
 }
@@ -1281,14 +1329,14 @@ body.dark .ptitle,body.dark .panel>.bar{background:#1b2a3d;color:#e4ebf5}body.da
   hd.insertBefore(r, hd.querySelector('#who'));
 })();
 
-const TABS = [['Home', null], ['Inbound', ['Inbound', 'Putaway']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing', 'Short Close']], ['Stock', ['Stock']], ['Reports & Logs', ['Reports', 'Recycle Bin']], ['Admin', ['Approvals', 'Users']]];
+const TABS = [['Home', null], ['Inbound', ['Inbound', 'Putaway']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing']], ['Stock', ['Stock']], ['Reports & Logs', ['Reports', 'Recycle Bin']], ['Admin', ['Approvals', 'Users']]];
 const TGI = { 'Home': 'Home', 'Inbound': 'Inbound', 'Outbound': 'Packing', 'Stock': 'Stock', 'Reports & Logs': 'Reports', 'Admin': 'Users' };
-const TITLE = { 'Home': 'Dashboard', 'Inbound': 'Goods Receipt (Inbound)', 'Putaway': 'Putaway Confirmation', 'Stock': 'Stock Overview', 'Sales Order': 'Create Sales Order', 'Assign': 'Assign Picker', 'Picking': 'Pick & Confirm', 'Packing': 'Packing', 'Short Close': 'Short Close', 'Approvals': 'Approval Worklist', 'Recycle Bin': 'Recycle Bin', 'Reports': 'Reports & Logs', 'Users': 'Users & Permissions' };
+const TITLE = { 'Home': 'Dashboard', 'Inbound': 'Goods Receipt (Inbound)', 'Putaway': 'Putaway Confirmation', 'Stock': 'Stock Overview', 'Sales Order': 'Create Sales Order', 'Assign': 'Assign Picker', 'Picking': 'Pick & Confirm', 'Packing': 'Packing', 'Approvals': 'Approval Worklist', 'Recycle Bin': 'Recycle Bin', 'Reports': 'Reports & Logs', 'Users': 'Users & Permissions' };
 const tabHist = [];
 function pendCounts() {
   return { 'Putaway': D.stock.filter(s => !s.rack).length, 'Assign': D.picks.filter(p => p.picked < p.qty && !p.picker).length,
     'Picking': D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id).length, 'Packing': D.picks.filter(p => p.packed < p.picked).length,
-    'Short Close': D.sc.filter(s => s.status !== 'done').length, 'Approvals': D.dels.filter(d => d.status === 'pending').length };
+    'Approvals': D.dels.filter(d => d.status === 'pending').length };
 }
 function ddClose() { const d = $('dd'); if (d) d.remove(); }
 function ddOpen(anchor, key, items) {
@@ -1338,4 +1386,14 @@ function helpContact() {
     <div style="padding:8px 12px;text-align:right;background:#e8eff8;border-top:1px solid #c9d6e6"><button id="hcX">Close</button></div></div>`);
   o.querySelector('#hcX').onclick = () => o.remove();
   o.onclick = e => { if (e.target === o) o.remove(); };
+}
+
+
+/* ---- Putaway-area stock: send for approval, pick only after approval ---- */
+async function putAsk(id) {
+  const p = D.picks.find(x => x.id === id); if (!p) return;
+  if (putDel(p, 'pending')) return toast('Approval request is already pending', 1);
+  const note = prompt('Sending an approval request to pick stock from the Putaway area — reason (optional):'); if (note === null) return;
+  if (await act('w_req', { p: { kind: 'putpick', id, note: note.trim() } }) !== null)
+    toast('Approval request sent — you can pick after it is approved');
 }
