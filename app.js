@@ -480,7 +480,7 @@ function show(t) {
   else if (tab === 'Assign') {
     const pickers = D.users.filter(u => u.role !== 'pending');
     const rows = D.picks.filter(p => p.picked < p.qty);
-    m.innerHTML = panel(`Assign / approve picker (${rows.length})`,
+    m.innerHTML = pickRecord() + panel(`Assign / approve picker (${rows.length})`,
       table(['SO/Item', 'Qty', 'Picked', 'Pending', 'Rack', 'Status', 'Assigned to', 'Assign', 'Unassign', 'Del'], rows.map(p => [key(p), p.qty, p.picked, p.qty - p.picked, rackInfo(p), badge(state(p)) + (!p.approved && inPutaway(p) ? ' ' + badge('Putaway stock — approval needed') : ''), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
         `<select onchange="act('w_assign',{p:${p.id},p_user:this.value})"><option value="" disabled selected>${p.approved ? 'Choose picker' : 'Approve + assign'}</option>${pickers.map(u => `<option value="${u.id}" ${u.id === p.picker ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>`,
         p.picker && isBoss() ? `<button class="sm warn" title="Remove the picker — task goes back to Assign pending" onclick="pickBack(${p.id})">↩ Unassign</button>` : '—',
@@ -1028,13 +1028,26 @@ function printRacks() {
   if (!D.racks) return toast('Rack master is empty — add racks first', 1);
   printWin('Rack labels', '<div class="g">' + D.racks.map(r => lab(r, '<span style="font-size:18px">' + esc(r) + '</span>', 'RACK')).join('') + '</div>');
 }
+// so: undefined = all my pending tasks; one SO no or a list = every line of those SOs (before or after picking)
 function printPick(so) {
-  const rows = D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id && (so === undefined || p.so_no === so));
+  const list = so === undefined ? null : [].concat(so);
+  const rows = D.picks.filter(p => list ? list.includes(p.so_no) : p.approved && p.picker === D.me.id && p.picked < p.qty);
   if (!rows.length) return toast('No picking tasks', 1);
+  const who = [...new Set(rows.filter(p => p.picker).map(p => uname(p.picker)))].join(', ') || 'Not assigned';
   const plan = pickPlan(rows);
-  printWin('Pick list', `<h3>Pick list — ${esc(D.me.uid)} — ${new Date().toLocaleString()}</h3><table><tr><th>#</th><th>SO/Item</th><th>Locations (qty)</th><th>Pending</th><th>Picked ✔</th><th>QR</th></tr>${rows.map((p, i) => {
-    const f = plan.get(p.id).map(l => `${esc(l.rack || 'Putaway area')} (${l.take})`).join('<br>');
-    return `<tr><td>${i + 1}</td><td>${key(p)}</td><td>${f || '—'}</td><td>${p.qty - p.picked}</td><td></td><td><div data-qr="${esc(p.so_no + '/' + p.item_no + '/' + (p.qty - p.picked))}"></div></td></tr>`; }).join('')}</table>`);
+  const lines = rows.map(p => {
+    const st = pickStock(p), locs = plan.get(p.id), from = {};
+    D.log.filter(l => String(l.action).toUpperCase() === 'PICKED' && l.so_no === p.so_no && l.item_no === p.item_no)
+      .forEach(l => { const k = l.rack || 'Putaway area'; from[k] = (from[k] || 0) + (+l.qty || 0); });
+    return { p, st, sort: (locs[0] && locs[0].rack) || Object.keys(from)[0] || '~',
+      go: locs.map(l => `${esc(l.rack || 'Putaway area')} (${l.take})`).join('<br>'),
+      done: p.picked ? Object.entries(from).map(([k, q]) => `${esc(k)} (${q})`).join('<br>') || esc(p.rack || '—') : '' };
+  }).sort((a, b) => String(a.sort).localeCompare(String(b.sort), undefined, { numeric: true }));
+  const sum = f => lines.reduce((n, x) => n + f(x), 0);
+  printWin('Pick list', `<style>@page{size:A4 landscape;margin:8mm}body{font-size:11px}td,th{padding:4px}</style><h3>Pick list — ${who} — ${new Date().toLocaleString()}</h3><p>SO: ${esc([...new Set(rows.map(p => p.so_no))].join(', '))}</p>
+  <table><tr><th>#</th><th>Rack to pick (qty)</th><th>SO No</th><th>Customer</th><th>Item / Material</th><th>Order qty</th><th>Pick task qty</th><th>Stock available</th><th>Picked qty</th><th>Picked from rack</th><th>Picked by</th><th>Remaining</th><th>✔</th></tr>${lines.map(({ p, st, go, done }, i) =>
+    `<tr><td>${i + 1}</td><td>${go || '—'}</td><td>${esc(p.so_no)}</td><td>${esc(custOf(p.so_no) || '—')}</td><td>${esc(p.item_no)}</td><td>${st.soQty}</td><td>${p.qty}</td><td>${st.found}</td><td>${p.picked}</td><td>${done || '—'}</td><td>${p.picked ? uname(p.picker) : '—'}</td><td>${p.qty - p.picked}</td><td></td></tr>`).join('')}
+  <tr><th colspan="6">Total</th><th>${sum(x => x.p.qty)}</th><th></th><th>${sum(x => x.p.picked)}</th><th></th><th></th><th>${sum(x => x.p.qty - x.p.picked)}</th><th></th></tr></table>`);
 }
 
 /* ---- notifications ---- */
@@ -1145,15 +1158,54 @@ html,body{max-width:100%;overflow-x:hidden}main,.panel,.body{min-width:0;max-wid
 .pn{width:26px;height:26px;border-radius:50%;background:#1f5ea8;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;flex:0 0 auto}
 .pr{color:var(--pri);min-width:54px}.pi{flex:1;min-width:130px;display:flex;flex-direction:column}.pi small{color:var(--mut)}.pq{font-size:15px}.pq b{font-size:20px}
 .pl .ib input{margin:0 2px}.pl .warn{background:linear-gradient(#f59e0b,#d97706);color:#fff;border-color:#b45309}.pl .hint{flex-basis:100%;margin:0}
+.psoh{cursor:pointer}.psoa{font-style:normal;color:var(--pri)}.pso.open .psoa{transform:rotate(90deg)}.psob{display:none;margin:-3px 0 10px 26px}.pso.open .psob{display:block}
 .pmt2{width:100%;border-collapse:collapse}.pmt2 th,.pmt2 td{border:1px solid #dbe4f0;padding:6px 9px;text-align:left}.pmt2 th{background:#e6eef9}.pmw .sc2{overflow-x:auto}
 @media(max-width:640px){#pm{padding:0}.pmw{max-height:100%;height:100%;border-radius:0;border:0}.pmh .pbar{width:100%}.pi{flex-basis:60%}.pl .ib{width:100%}.pcs{grid-template-columns:1fr}.pmf button{flex:1}}
 .pc2c small{text-transform:uppercase;font-size:10.5px;letter-spacing:.4px}.pc2c b{color:var(--txt);font-size:13px}.pc2h small{text-transform:uppercase;font-size:10.5px;color:var(--mut);letter-spacing:.4px}.pmh{gap:30px;justify-content:flex-start}.pmh .pf b{font-size:17px;color:var(--dark)}
 .pcg{display:grid;grid-template-columns:repeat(auto-fit,minmax(56px,1fr));gap:6px;margin:7px 0}.pcg div,.pf{display:flex;flex-direction:column}.pcg small,.pf small{color:var(--mut);font-size:10.5px;text-transform:uppercase;letter-spacing:.4px}.pcg b{font-size:16px}.pf b{font-size:15px}.pl .ib{align-items:flex-end}.pl .warn,.alv .warn{background:linear-gradient(#f59e0b,#d97706);color:#fff;border-color:#b45309}.pcs{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
+@media(max-width:640px){.psob{margin-left:8px}}
 body.dark .pmw,body.dark .pc2,body.dark .pl{background:#16212f}body.dark .pmf,body.dark .pmt2 th{background:#1b2a3d}body.dark .pmt2 td{background:#16212f}`;
   document.head.appendChild(st);
 })();
 
-let PM = null;
+let PM = null;   // one SO no, or an array of SO nos (merged picking)
+const PMO = new Set();   // pick task ids whose rack list is open
+function pmToggle(id, head) { head.parentElement.classList.toggle('open') ? PMO.add(id) : PMO.delete(id); }
+const SEL = new Set();   // SO nos ticked on the Assign screen
+let ASG = '';            // picker chosen for merged assign
+const inPM = so => Array.isArray(PM) ? PM.includes(so) : so === PM;
+const pmName = () => Array.isArray(PM) ? PM.join(', ') : PM;
+function selSO(el) { el.checked ? SEL.add(el.dataset.so) : SEL.delete(el.dataset.so); selPaint(); }
+function selAll(on) { document.querySelectorAll('.sosel').forEach(e => { if (e.closest('tr').style.display === 'none') return; e.checked = on; on ? SEL.add(e.dataset.so) : SEL.delete(e.dataset.so); }); selPaint(); }
+function selPaint() { document.querySelectorAll('.selN').forEach(e => e.textContent = SEL.size); }
+function printSel() { if (!SEL.size) return toast('Tick at least one SO', 1); printPick([...SEL]); }
+function openMine() { PM = pickGroups().map(([so]) => so); renderPM(); }
+async function mergeAssign() {
+  if (!SEL.size) return toast('Tick at least one SO', 1);
+  if (!ASG) return toast('Choose a picker', 1);
+  const jobs = D.picks.filter(p => SEL.has(p.so_no) && p.picked < p.qty && p.picker !== ASG);
+  if (!jobs.length) return toast('Nothing new to assign for the selected SO', 1);
+  const moved = jobs.filter(p => p.picker).length;
+  if (!confirm(`Assign ${SEL.size} SO (${jobs.length} line(s)) to ${(D.users.find(u => u.id === ASG) || {}).uid}?` + (moved ? ` ${moved} line(s) will move from another picker.` : ''))) return;
+  let n = 0; for (const p of jobs) { if (await act('w_assign', { p: p.id, p_user: ASG }) === null) break; n++; }
+  if (n) toast(n + ' line(s) assigned');
+}
+// one row per SO with live picking status
+function pickRecord() {
+  const g = {}; D.picks.forEach(p => (g[p.so_no] = g[p.so_no] || []).push(p));
+  const list = Object.entries(g).filter(([, a]) => a.some(p => p.packed < p.qty));
+  const alive = new Set(list.map(([so]) => so)); [...SEL].forEach(so => { if (!alive.has(so)) SEL.delete(so); });
+  const sum = (a, f) => a.reduce((n, p) => n + p[f], 0);
+  const tools = `<div class="btns" style="margin:0 0 10px"><button class="sm" onclick="selAll(true)">☑ Select all</button><button class="sm" onclick="selAll(false)">Clear</button>
+    <select onchange="ASG=this.value"><option value="">Choose picker</option>${D.users.filter(u => u.role !== 'pending').map(u => `<option value="${u.id}" ${u.id === ASG ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>
+    <button class="sm primary" onclick="mergeAssign()">🧺 Merge & Assign (<span class="selN">${SEL.size}</span>)</button><button class="sm" onclick="printSel()">🖨 Pick list</button></div>`;
+  return panel(`Picking Record — live status (${list.length})`, tools + table(['Select', 'SO No', 'Customer', 'Picker', 'Lines', 'Qty', 'Picked', 'Remaining', 'Status'], list.map(([so, a]) => {
+    const q = sum(a, 'qty'), k = sum(a, 'picked');
+    const st = k >= q ? 'Picked — packing pending' : a.some(p => p.picked < p.qty && !p.picker) ? 'Assign pending' : k ? 'Picking in progress' : 'Picking pending';
+    return [`<input type="checkbox" class="sosel" data-so="${esc(so)}" ${SEL.has(so) ? 'checked' : ''} onchange="selSO(this)">`, esc(so), esc(custOf(so) || '—'),
+      [...new Set(a.filter(p => p.picker).map(p => uname(p.picker)))].join(', ') || '—', a.length, q, prog(k, q), q - k, badge(st)];
+  })));
+}
 const pickGroups = () => { const g = {}; D.picks.filter(p => p.approved && p.picker === D.me.id).forEach(p => (g[p.so_no] = g[p.so_no] || []).push(p)); return Object.entries(g).filter(([, a]) => a.some(p => p.picked < p.qty)); };
 const fifoRack = p => { const r = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id)[0]; return r ? r.rack : (p.rack || ''); };
 const custOf = so => ((D.so.find(x => x.so_no === so && x.cust) || {}).cust) || ((D.stock.find(x => x.so_no === so && x.cust) || {}).cust) || '';
@@ -1218,69 +1270,78 @@ function pickSwap() {
     return `<div class="pc2" data-so="${esc(so)}" onclick="openPick(this.dataset.so)"><div class="pc2h"><span><small>SO No</small><br><b>${esc(so)}</b></span>${badge(stt)}</div><div class="pc2c"><small>Customer</small> <b>${esc(custOf(so) || '—')}</b></div><div class="pc2c"><small>Location</small> <b>${esc(locText(open))}</b></div><div class="pc2c"><small>Items</small> <b>${a.slice(0, 3).map(p => esc(p.item_no)).join(', ')}${a.length > 3 ? ' +' + (a.length - 3) + ' more' : ''}</b></div>
       <div class="pcg"><div><small>Items</small><b>${a.length}</b></div><div><small>Required</small><b>${n}</b></div><div><small>Picked</small><b>${g}</b></div><div><small>Pending</small><b>${pendN}</b></div><div><small>Can pick now</small><b>${can}</b></div></div>${prog(g, n)}</div>`;
   }).join('');
+  const all = G.flatMap(([, a]) => a), open = all.filter(p => p.picked < p.qty);
+  const merged = G.length < 2 ? '' : `<div class="pc2" onclick="openMine()"><div class="pc2h"><span><small>Merged picking</small><br><b>${G.length} SO</b></span>${badge('Picking pending')}</div><div class="pc2c"><small>SO No</small> <b>${G.map(([so]) => esc(so)).join(', ')}</b></div><div class="pc2c"><small>Location</small> <b>${esc(locText(open))}</b></div>
+    <div class="pcg"><div><small>Lines</small><b>${all.length}</b></div><div><small>Required</small><b>${need}</b></div><div><small>Picked</small><b>${got}</b></div><div><small>Pending</small><b>${need - got}</b></div><div><small>Can pick now</small><b>${avail}</b></div></div>${prog(got, need)}</div>`;
   const d = document.createElement('div');
-  d.innerHTML = panel(`Picking (${G.length})`, `<div class="pst"><div><small>Status</small><b>${G.length ? 'In Process' : '—'}</b></div><div><small>Open orders</small><b>${G.length}</b></div><div><small>Required qty</small><b>${need}</b></div><div><small>Stock available</small><b>${avail}</b></div><div><small>Picked</small><b>${got}${need ? ' (' + Math.round(got / need * 100) + '%)' : ''}</b></div></div>` + (cards ? `<div class="pcs">${cards}</div>` : '<p class="hint">No picking tasks.</p>'));
+  d.innerHTML = panel(`Picking (${G.length})`, `<div class="pst"><div><small>Status</small><b>${G.length ? 'In Process' : '—'}</b></div><div><small>Open orders</small><b>${G.length}</b></div><div><small>Required qty</small><b>${need}</b></div><div><small>Stock available</small><b>${avail}</b></div><div><small>Picked</small><b>${got}${need ? ' (' + Math.round(got / need * 100) + '%)' : ''}</b></div></div>` + (cards ? `<div class="pcs">${merged || cards}</div>` : '<p class="hint">No picking tasks.</p>'));
   sec.replaceWith(d.firstElementChild);
 }
 function openPick(so) { PM = so; renderPM(); }
-function closePick() { PM = null; const e = $('pm'); if (e) e.remove(); document.body.style.overflow = ''; }
+function closePick() { PM = null; PMO.clear(); const e = $('pm'); if (e) e.remove(); document.body.style.overflow = ''; }
 function renderPM() {
   if (PM == null || !D || !D.me) return;
   let el = $('pm'); if (!el) { el = document.createElement('div'); el.id = 'pm'; el.onclick = e => { if (e.target === el) closePick(); }; document.body.appendChild(el); document.body.style.overflow = 'hidden'; }
   const saved = {}; el.querySelectorAll('input').forEach(i => { if (i.id && i.value !== i.defaultValue) saved[i.id] = i.value; });
-  const all = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id), open = all.filter(p => p.picked < p.qty);
-  if (!open.length) { closePick(); toast('All picked for ' + PM + ' ✔ — now in Packing'); return; }
-  const need = all.reduce((a, p) => a + p.qty, 0), got = all.reduce((a, p) => a + p.picked, 0), o = D.so.find(x => x.so_no === PM);
-  // only the needed locations are listed (oldest stock first), walked in rack order
-  const route = [];
+  const all = D.picks.filter(p => inPM(p.so_no) && p.approved && p.picker === D.me.id), open = all.filter(p => p.picked < p.qty);
+  if (!open.length) { closePick(); toast('All picked for ' + pmName() + ' ✔ — now in Packing'); return; }
+  const need = all.reduce((a, p) => a + p.qty, 0), got = all.reduce((a, p) => a + p.picked, 0), multi = Array.isArray(PM);
+  // one row per SO + Item; click it to see every rack holding that stock. Suggested qty (oldest first) is pre-filled.
   const plan = pickPlan(open);
-  open.forEach(p => {
-    const locs = plan.get(p.id);
-    if (!locs.length) route.push({ p, l: null, def: 0 });
-    locs.forEach((l, j) => route.push({ p, l, def: l.take, j, of: locs.length }));
-  });
-  route.sort((a, b) => String((a.l && a.l.rack) || '~').localeCompare(String((b.l && b.l.rack) || '~'), undefined, { numeric: true }));
-  const noted = new Set();
-  const lines = route.map(({ p, l, def, j, of }, i) => {
-    const st = pickStock(p), pend = p.qty - p.picked, mx = l ? Math.min(pend, l.bal) : 0;
-    const note = st.putLocked && !noted.has(p.id) && noted.add(p.id) ? putNote(p, st.putLocked) : '';
-    const head = `<div class="pl"><span class="pn">${i + 1}</span>
-      <div class="pf"><small>Location${of > 1 ? ` ${j + 1} of ${of}` : ''}</small><b class="pr">📍 ${esc(l ? l.rack || 'Putaway area' : '—')}</b></div>
-      <div class="pf"><small>SO No</small><b>${esc(p.so_no)}</b></div>
-      <div class="pf pi"><small>Item / Material</small><b>${esc(p.item_no)}</b></div>
-      <div class="pf"><small>Customer</small><b>${esc(custOf(p.so_no) || '—')}</b></div>
-      <div class="pf"><small>To pick</small><b>${pend}</b></div>
-      <div class="pf"><small>Qty here</small><b>${l ? l.bal : 0}</b></div>`;
-    if (!l) return head + `<span class="hint">${st.putLocked ? '' : 'No stock in any location for this SO + Item'}</span>${note}</div>`;
-    return head + `<span class="ib">${l.rack ? `<label class="pf"><small>Scan rack</small><input id="k${l.key}" placeholder="${esc(l.rack)}" style="width:100px"></label>${cam('k' + l.key)}` : ''}
-      <label class="pf"><small>Qty to pick</small><input id="n${l.key}" type="number" min="1" max="${mx}" value="${def || ''}" style="width:84px" oninput="if (+this.value > ${mx}) this.value = ${mx}; pickHint('${l.key}',${pend},${mx})"></label>
-      <button id="pb${l.key}" class="primary sm" onclick="pickLoc(${p.id},'${l.key}')">✔ Pick</button></span>
-      <span id="ph${l.key}" class="hint"></span>${note}</div>`;
+  // walking order by first suggested rack; SO rows with nothing to pick go last
+  const at = p => { const l = plan.get(p.id)[0]; return l ? [l.rack ? 0 : 1, l.rack] : [2, '']; };
+  const lines = [...open].sort((a, b) => at(a)[0] - at(b)[0] || at(a)[1].localeCompare(at(b)[1], undefined, { numeric: true })).map((p, i) => {
+    const st = pickStock(p), pend = p.qty - p.picked, locs = pickLocs(p), isOpen = PMO.has(p.id) || open.length === 1;
+    const racks = locs.map(l => {
+      const mx = Math.min(pend, l.bal), sug = plan.get(p.id).find(x => x.key === l.key), rk = l.rack || 'Putaway area';
+      return `<div class="pl rk">
+        <div class="pf pi"><small>Rack</small><b class="pr">📍 ${esc(rk)}</b></div>
+        <div class="pf"><small>Qty in rack</small><b>${l.bal}</b></div>
+        <span class="ib">${l.rack ? `<label class="pf"><small>Scan rack</small><input id="k${l.key}" placeholder="${esc(l.rack)}" style="width:100px"></label>${cam('k' + l.key)}` : ''}
+        <label class="pf"><small>Qty to pick</small><input id="n${l.key}" type="number" min="1" max="${mx}" value="${sug ? sug.take : ''}" style="width:84px" oninput="if (+this.value > ${mx}) this.value = ${mx}; pickHint('${l.key}',${pend},${mx})"></label>
+        <button id="pb${l.key}" class="primary sm" onclick="pickLoc(${p.id},'${l.key}')">✔ Pick</button></span>
+        <span id="ph${l.key}" class="hint"></span></div>`;
+    }).join('');
+    const count = locs.filter(l => l.rack).length;
+    return `<div class="pso${isOpen ? ' open' : ''}">
+      <div class="pl psoh" onclick="pmToggle(${p.id},this)"><span class="pn">${i + 1}</span>
+        <div class="pf"><small>SO No</small><b>${esc(p.so_no)}</b></div>
+        <div class="pf pi"><small>Item / Material</small><b>${esc(p.item_no)}</b></div>
+        <div class="pf"><small>Customer</small><b>${esc(custOf(p.so_no) || '—')}</b></div>
+        <div class="pf"><small>To pick</small><b>${pend}</b></div>
+        <div class="pf"><small>Stock</small><b>${locs.reduce((a, l) => a + l.bal, 0)}</b></div>
+        <div class="pf"><small>Racks</small><b>${count}</b></div><i class="psoa">▶</i></div>
+      <div class="psob">${racks || `<p class="hint">${st.putLocked ? '' : 'No stock in any location for this SO + Item'}</p>`}${st.putLocked ? putNote(p, st.putLocked) : ''}</div></div>`;
   }).join('');
   const rows = all.map(p => { const pend = p.qty - p.picked, f = pickStock(p).found, mx = Math.min(pend, f);
-    return `<tr><td>${esc(p.item_no)}</td><td>${p.qty}</td><td>${pend > 0 ? f : '—'}</td><td>${p.picked}</td><td>${badge(pend <= 0 ? 'Done' : mx <= 0 ? (pickStock(p).putLocked ? 'Putaway — approval needed' : 'No stock') : mx < pend ? 'Short stock — pending' : 'Ready')}</td></tr>`; }).join('');
-  el.innerHTML = `<div class="pmw"><div class="pmt"><span>Picking — SO ${esc(PM)}${custOf(PM) ? ' • ' + esc(custOf(PM)) : ''}</span><button onclick="closePick()">✖</button></div><div class="pmb">
-    <div class="pmh"><div class="pf"><small>SO No</small><b>${esc(PM)}</b></div><div class="pf"><small>Customer</small><b>${esc(custOf(PM) || '—')}</b></div><div>${prog(got, need)} ${need ? Math.round(got / need * 100) : 0}%</div></div>
-    <div class="pmsec">🚶 Pick Route (walk in this order)</div>${lines}
-    <div class="pmsec">📦 Materials</div><div class="sc2"><table class="pmt2"><tr><th>Item</th><th>Need</th><th>Stock found</th><th>Picked</th><th>Status</th></tr>${rows}</table></div></div>
+    return `<tr>${multi ? `<td>${esc(p.so_no)}</td>` : ''}<td>${esc(p.item_no)}</td><td>${p.qty}</td><td>${pend > 0 ? f : '—'}</td><td>${p.picked}</td><td>${badge(pend <= 0 ? 'Done' : mx <= 0 ? (pickStock(p).putLocked ? 'Putaway — approval needed' : 'No stock') : mx < pend ? 'Short stock — pending' : 'Ready')}</td></tr>`; }).join('');
+  const title = multi ? `Merged Picking — ${PM.length} SO` : `Picking — SO ${esc(PM)}${custOf(PM) ? ' • ' + esc(custOf(PM)) : ''}`;
+  const info = multi ? `<div class="pf"><small>SO Nos</small><b>${esc(pmName())}</b></div>`
+    : `<div class="pf"><small>SO No</small><b>${esc(PM)}</b></div><div class="pf"><small>Customer</small><b>${esc(custOf(PM) || '—')}</b></div>`;
+  el.innerHTML = `<div class="pmw"><div class="pmt"><span>${title}</span><button onclick="closePick()">✖</button></div><div class="pmb">
+    <div class="pmh">${info}<div>${prog(got, need)} ${need ? Math.round(got / need * 100) : 0}%</div></div>
+    <div class="pmsec">🚶 Click an SO row to see all its racks</div>${lines}
+    <div class="pmsec">📦 Materials</div><div class="sc2"><table class="pmt2"><tr>${multi ? '<th>SO No</th>' : ''}<th>Item</th><th>Need</th><th>Stock found</th><th>Picked</th><th>Status</th></tr>${rows}</table></div></div>
     <div class="pmf"><button onclick="closePick()">Close</button><button onclick="printPick(PM)">📄 Pick List</button><button class="primary" onclick="pickAll()">✔ Submit Picking</button></div></div>`;
   Object.keys(saved).forEach(id => { const e = $(id); if (e) e.value = saved[id]; });
 }
 // Submit Picking = the same w_pick for every line (qty + rack as typed)
 async function pickAll() {
-  const lines = D.picks.filter(p => p.so_no === PM && p.approved && p.picker === D.me.id && p.picked < p.qty), jobs = [], used = {};
+  const lines = D.picks.filter(p => inPM(p.so_no) && p.approved && p.picker === D.me.id && p.picked < p.qty), jobs = [], used = {};
   for (const p of lines) {
     let sum = 0;
     for (const l of pickLocs(p)) {
       const e = $('n' + l.key), q = e ? +e.value : 0; if (!(q > 0)) continue;
+      // a pre-filled qty alone is not a pick: the rack must be scanned (Putaway area: its SO row must be open)
+      if (l.rack ? !rkN(($('k' + l.key) || {}).value) : !e.closest('.pso.open')) continue;
       const u = [p.so_no, p.item_no, l.rack].join('\u0001'); used[u] = (used[u] || 0) + q; sum += q;
       const err = locErr(p, l, used[u], ($('k' + l.key) || {}).value || '');
-      if (err) return toast(`${p.item_no}: ${err}`, 1);
+      if (err) return toast(`${p.so_no} / ${p.item_no}: ${err}`, 1);
       jobs.push({ id: p.id, rk: l.rack, q });
     }
     if (sum > p.qty - p.picked) return toast(`${p.item_no}: total qty ${sum} is more than pending (${p.qty - p.picked})`, 1);
   }
-  if (!jobs.length) return toast('Nothing to submit — enter the qty', 1);
+  if (!jobs.length) return toast('Nothing to submit — open an SO row, scan the rack and enter the qty', 1);
   if (!confirm(`Submit picking for ${jobs.length} location line(s)? It will be deducted from stock.`)) return;
   let n = 0; for (const j of jobs) { if (await act('w_pick', { p: j.id, p_rack: j.rk, p_qty: j.q }) === null) break; n++; }
   if (n) toast(n + ' line(s) picked');
@@ -1412,3 +1473,4 @@ async function putAsk(id) {
   if (await act('w_req', { p: { kind: 'putpick', id, note: note.trim() } }) !== null)
     toast('Approval request sent — you can pick after it is approved');
 }
+document.head.insertAdjacentHTML('beforeend', '<style>.selb{display:inline-flex;align-items:center;gap:5px;font-weight:700;cursor:pointer;padding:2px 0}.selb input{display:inline-block!important;width:18px;height:18px;margin:0}</style>');
