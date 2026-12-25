@@ -4,12 +4,12 @@
    - Module-wise permissions (users only see what they are allowed to)
    - Stock search
    - Delete with approval (everywhere)
-   - Inbound: by SO/Item OR by Material (scan option), optional Customer name
+   - Inbound: by SO/Item OR by Material (scan option)
    - v9: Picking capped to stock (short pick keeps the rest pending), Putaway qty (partial putaway), Partial option removed, Back = Unassign
    - v10: mobile card tables, progress bars, table Excel export, rack master (racks table), icons
    - v11: dark mode, dashboard chart, scan->qty cursor, pick list + QR labels, FIFO tip, picker report, notifications, offline queue, putaway reverse, login animation
    - 1 user = 1 device login (v8: second device is refused, first device is never kicked)
-   - v7: whole UI in simple English, customer name (optional) in Inbound / Stock / Sales Order,
+   - v7: whole UI in simple English,
          fixed: a new row was being added automatically on live refresh
    ============================================================ */
 const LIBS = { xlsx: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', qr: 'https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js' };
@@ -21,10 +21,11 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0)
 const mail = u => u.trim().toLowerCase() + '@fgwms.app';
 
 let PT = null, soft = false;
+let PR = { hold: [], out: [], err: '' }, prCh;
 let D, tab = 'Home', scanner, liveCh, liveTO, myTag, claimed = false;
 let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', pwQ = '';
 
-const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', Approvals:'✅', 'Recycle Bin':'♻️', Reports:'📊', Users:'👥' };
+const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', Production:'🏭', Approvals:'✅', 'Recycle Bin':'♻️', Reports:'📊', Users:'👥' };
 /* SAP-style line icons (inline SVG) */
 const SVGP = {
   'Home':'<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
@@ -35,6 +36,7 @@ const SVGP = {
   'Assign':'<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>',
   'Picking':'<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>',
   'Packing':'<line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  'Production':'<path d="M2 20h20V9l-6 4V9l-6 4V4H2z"/>',
   'Approvals':'<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
   'Recycle Bin':'<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   'Reports':'<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
@@ -47,24 +49,18 @@ const SVGP = {
   user:'<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'
 };
 const ico = (n, z = 18) => `<svg class="ic" viewBox="0 0 24 24" width="${z}" height="${z}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${SVGP[n] || ''}</svg>`;
-const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Approvals','Recycle Bin','Reports'];
+const PERMS = ['Home','Inbound','Putaway','Stock','Sales Order','Assign','Picking','Packing','Production','Approvals','Recycle Bin','Reports'];
 
 const isAdmin = () => ['admin','superadmin'].includes(D.me.role);
 const isBoss = () => ['admin','superadmin','store'].includes(D.me.role);
 // button-level permissions (saved in the perms array as 'Module:Button')
-const ACT_PERMS = { 'Stock':['Edit','Delete'], 'Putaway':['Delete'], 'Sales Order':['Delete'], 'Assign':['Delete'],
+const ACT_PERMS = { 'Stock':['Add','Edit','Delete'], 'Putaway':['Delete'], 'Sales Order':['Delete'], 'Assign':['Delete'],
   'Picking':['Back','Reverse','Delete'], 'Packing':['Delete'] };
 const canDo = k => D.me.role === 'superadmin' || (D.me.perms || []).includes(k);
 const can = t => t === 'Home' ? true : t === 'Users' ? D.me.role === 'superadmin'
   : D.me.role === 'superadmin' || (D.me.perms || []).includes(t);
 
 /* ---------------- login / session / live ---------------- */
-// customer names live in a separate lookup so the screen works with any w_data version
-function mergeCust(res) {
-  const m = res && res.data; if (!m || !D) return;
-  const put = (arr, rows) => { const map = new Map((Array.isArray(rows) ? rows : []).map(r => [r.id, r.cust])); arr.forEach(r => { if (map.has(r.id)) r.cust = map.get(r.id); }); };
-  put(D.stock, m.stock); put(D.so, m.so);
-}
 async function load() {
   const { data: { session } } = await db.auth.getSession();
   if (!session) return loginScreen();
@@ -76,7 +72,7 @@ async function load() {
     localStorage.setItem('ewms_dev', myTag);
   }
   const claimP = claimed ? null : db.rpc('w_claim', { p: myTag }).then(r => r, e => ({ error: e }));   // device check runs together with the data load
-  const [main, cu, rk] = await Promise.all([db.rpc('w_data'), db.rpc('w_cust').then(r => r, () => ({})), db.from('racks').select('code').then(r => r, () => ({}))]);
+  const [main, rk] = await Promise.all([db.rpc('w_data'), db.from('racks').select('code').then(r => r, () => ({}))]);
   const { data, error } = main;
   if (error) { toast(error.message, 1); return; }
   D = data;
@@ -95,7 +91,6 @@ async function load() {
   D.log = Array.isArray(D.log) ? D.log : [];
   D.trash = Array.isArray(D.trash) ? D.trash : [];
   if (!Array.isArray(D.me.perms)) D.me.perms = [];
-  mergeCust(cu);
   try { localStorage.setItem('ewms_c', JSON.stringify({ uid: session.user.id, d: { ...D, log: D.log.slice(0, 200) } })); } catch (e) {}
 
   // 1 user = 1 device: the FIRST device keeps the login, a second device is refused (nobody gets kicked)
@@ -106,6 +101,7 @@ async function load() {
     else claimed = true;
   }
   startBeat();
+  await prodLoad();
 
   goLive();
   if (soft) { soft = false; softPaint(); } else show(tab);
@@ -174,8 +170,9 @@ function softPaint() {
     const neu = nw.children[i];
     const filling = old.querySelector('#sheet') && [...old.querySelectorAll('#sheet input')].some(x => x.value);   // entry form has data
     const typing = act && old.contains(act) && !aid;                                                             // input without id (table search etc.)
-    const dirty = [...old.querySelectorAll('input')].some(x => x.type !== 'file' && x.type !== 'checkbox' && x.value !== x.defaultValue);   // e.g. picker typed a rack / qty
+    const dirty = [...old.querySelectorAll('input')].some(x => x.type !== 'file' && x.type !== 'checkbox' && x.id !== 'ssq' && x.id !== 'spsq' && x.value !== x.defaultValue);   // e.g. picker typed a rack / qty
     if (filling || typing || dirty || old.querySelector('#sheet')) return;
+    if (swapList(old, neu)) return;
     if (old.innerHTML !== neu.innerHTML) old.replaceWith(neu);
   });
   if (aid && act !== document.activeElement) { const el = $(aid); if (el) { el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(...sel); } catch (e) {} } }
@@ -261,7 +258,6 @@ function loginScreen(msg) {
 const panel = (title, html) => `<section class="panel"><div class="bar">${title}</div><div class="body">${html}</div></section>`;
 const cam = id => `<button class="sm" title="Scan" onclick="scan('${id}')">${ico('camera', 14)}</button>`;
 const key = x => esc(x.mat ? `${x.mat} • ${x.stkno || ''}` : `${x.so_no || ''}/${x.item_no || ''}`);
-const cust = x => x.cust ? esc(x.cust) : '—';
 // real rack for picking: from the stock table (where putaway was done)
 const rackInfo = p => {   // rack names only (no qty)
   const st = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0);
@@ -312,7 +308,7 @@ const badge = t => {
 const table = (h, r) => r.length
   ? `<div class="alv"><div class="alvbar"><select class="vsel"><option>Standard</option></select><button class="ib2" title="Export to Excel" onclick="tExport(this)">💾</button><input class="tq" placeholder="Search" oninput="tfilter(this)"><select class="tcol" onchange="tfilter(this)"><option value="-1">All columns</option>${h.map((x, i) => `<option value="${i}">${String(x).replace(/<[^>]*>/g, '')}</option>`).join('')}</select><span class="cnt">${r.length} / ${r.length} rows</span></div><div class="scroll"><table><thead><tr><th>#</th>${h.map(x => `<th onclick="tsort(this)">${x}</th>`).join('')}</tr></thead><tbody>${r.map((c, i) => `<tr><td>${i + 1}</td>${c.map((x, j) => `<td data-label="${esc(String(h[j] ?? '').replace(/<[^>]*>/g, ''))}">${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`
   : '<p class="hint">No entries.</p>';
-const match = (s, q) => !q || [s.so_no, s.item_no, s.mat, s.stkno, s.cust, s.rack, s.d].join(' ').toUpperCase().includes(q.trim().toUpperCase());
+const match = (s, q) => !q || [s.so_no, s.item_no, s.mat, s.stkno, s.rack, s.d].join(' ').toUpperCase().includes(q.trim().toUpperCase());
 const state = p => !p.approved ? 'Admin approval pending' : p.picked < p.qty ? (p.picker ? 'Picking pending' : 'Assign pending') : p.packed < p.picked ? 'Packing pending' : 'Packed';
 function soStatus(o) {
   const ps = D.picks.filter(p => p.so_id === o.id), got = ps.reduce((a, p) => a + p.qty, 0);
@@ -338,7 +334,7 @@ function soView(id) {
   const x = soStock(o), tasks = D.picks.filter(p => p.so_id === o.id);
   const line = (a, b) => `<tr><td style="text-align:left;width:auto">${a}</td><td><b>${b}</b></td></tr>`;
   const w = overlay(`<div style="background:#fff;color:#1b2a3d;border-radius:6px;padding:14px;width:460px;max-width:100%;max-height:90vh;overflow:auto">
-    <h3 style="margin:0 0 8px">SO ${esc(o.so_no)} / ${esc(o.item_no)} (${cust(o)})</h3>
+    <h3 style="margin:0 0 8px">SO ${esc(o.so_no)} / ${esc(o.item_no)}</h3>
     <table><tbody>${line('Order qty', o.need)}${line('Already picked', x.picked)}${line('Pending', x.pend)}
       ${line('Stock in racks', x.racked)}${line('Stock in putaway area', x.inPut)}
       ${line('Picking possible', x.canPick)}${line('Short', x.short)}
@@ -349,8 +345,8 @@ function soView(id) {
   w.querySelector('button').onclick = () => w.remove();
 }
 function stockExcel() {
-  save({ Stock: [['SO', 'Item', 'Material', 'Stock no', 'Customer', 'Received', 'Balance', 'Rack', 'Date'],
-    ...D.stock.filter(s => s.bal > 0).map(s => [s.so_no || '', s.item_no || '', s.mat || '', s.stkno || '', s.cust || '', s.qty, s.bal, s.rack || 'Putaway pending', s.d])] },
+  save({ Stock: [['SO', 'Item', 'Material', 'Stock no', 'Received', 'Balance', 'Rack', 'Date'],
+    ...D.stock.filter(s => s.bal > 0).map(s => [s.so_no || '', s.item_no || '', s.mat || '', s.stkno || '', s.qty, s.bal, s.rack || 'Putaway pending', s.d])] },
     'nirax_stock_' + new Date().toISOString().slice(0, 10));
 }
 // an SO can be deleted only while no picker is assigned and nothing is picked
@@ -358,7 +354,7 @@ const soLocked = o => D.picks.some(p => p.so_id === o.id && (p.picker || p.picke
 const kindName = d => ({ partial: 'Partial pick', reverse: 'Pick reverse', putpick: 'Putaway pick' }[d.kind] || 'Delete');
 
 /* ---------------- sidebar ---------------- */
-const NAV = [['', ['Home']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing']], ['Control', ['Approvals', 'Recycle Bin', 'Reports', 'Users']]];
+const NAV = [['', ['Home']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing']], ['Production', ['Production']], ['Control', ['Approvals', 'Recycle Bin', 'Reports', 'Users']]];
 function navHtml() {
   const c = {
     'Putaway': D.stock.filter(s => !s.rack).length,
@@ -430,51 +426,51 @@ function show(t) {
       const rows = live.filter(s => match(s, stockQ));
       list = panel(`Stock (${rows.length})`, `
         <div class="btns" style="margin:0 0 8px"><button class="primary" onclick="stockExcel()">⬇ Download stock (Excel)</button></div>
-        <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / customer / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
-        ${table(['Item', 'Customer', 'Received', 'Balance', 'Dispatch qty', 'Status', 'Rack', 'Date', 'Edit', 'Del'],
-          rows.map(s => [key(s), cust(s), s.qty, s.bal, dq.get(s.id) || 0, stStatus(s), s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
+        <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
+        ${table(['Item', 'Received', 'Balance', 'Dispatch qty', 'Status', 'Rack', 'Date', 'Edit', 'Del'],
+          rows.map(s => [key(s), s.qty, s.bal, dq.get(s.id) || 0, stStatus(s), s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
             canDo('Stock:Edit') ? `<button class="sm" title="Edit stock" onclick="stockEdit(${s.id})">${ico('edit', 14)}</button>` : '', delBtn('stock', s.id)]))}`);
     }
-    m.innerHTML = panel(stock ? 'Add stock (with rack)' : 'Goods receipt (date is automatic)', `
+    m.innerHTML = (stock && !canDo('Stock:Add') ? '' : panel(stock ? 'Add stock (with rack)' : 'Goods receipt (date is automatic)', `
       <div class="modes">
         <label class="mode"><input type="radio" name="mode" ${mode === 'so' ? 'checked' : ''} onchange="setMode('${stock ? 'st' : 'ib'}','so')">🧾 Inbound by SO / Item</label>
         <label class="mode"><input type="radio" name="mode" ${mode === 'mat' ? 'checked' : ''} onchange="setMode('${stock ? 'st' : 'ib'}','mat')">📦 Inbound by Material</label>
         ${!stock && can('Putaway') ? `<label class="mode"><input type="checkbox" ${directPw ? 'checked' : ''} onchange="setDirect(this.checked)">⚡ Direct Putaway (rack now)</label>` : ''}
       </div>
-      <div class="scroll"><table id="sheet"><tr>${head}<th>Customer name (optional)</th><th>Qty</th>${rackCol() ? '<th>Rack</th>' : ''}</tr></table></div>
+      <div class="scroll"><table id="sheet"><tr>${head}<th>Qty</th>${rackCol() ? '<th>Rack</th>' : ''}</tr></table></div>
       <div class="btns"><button onclick="addRow()">➕ Row</button><button class="primary" onclick="saveSheet()">💾 Save</button>
         <button title="Upload or take one or many photos — AI fills all boxes" onclick="aiAll()">🤖 AI upload (all fields)</button></div>
       <p class="hint">📤 Photo under a box reads only that box. 🤖 AI upload reads everything from one or many photos. Always check the filled values before Save.</p>
       ${stock ? `<div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_receive')"></label>
         <button onclick="fmtInbound()">⬇ Format</button></div>
-        <p class="hint">Excel format — SO sheet: SO, Item, Customer name (optional), Qty, Rack (optional) | Material sheet: Material description, Stock no, Customer name (optional), Qty, Rack (optional).</p>` : ''}`)
+        <p class="hint">Excel format — SO sheet: SO, Item, Qty, Rack (optional) | Material sheet: Material description, Stock no, Qty, Rack (optional).</p>` : ''}`))
       + list;
-    if (!PT) addRow();   // only on a real screen render — NOT on the background live repaint (that was adding extra rows)
+    if (!PT && $('sheet')) addRow();   // only on a real screen render — NOT on the background live repaint (that was adding extra rows)
   }
 
   else if (tab === 'Putaway') {
     const rows = D.stock.filter(s => !s.rack && match(s, pwQ));
     m.innerHTML = panel(`Putaway (${rows.length})`, `
       ${D.me.role === 'superadmin' ? '<div class="btns" style="margin:0 0 8px"><button class="sm" onclick="rackAdd()">➕ Add racks (master)</button><span class="hint" style="margin:6px 0 0">' + (D.racks ? D.racks.length + ' racks in master' : 'Rack master empty — any rack is accepted') + '</span></div>' : ''}
-      <input id="spsq" class="search" placeholder="🔍 Search — SO / item / material / stock no / customer" value="${esc(pwQ)}" oninput="setQ(this,'pw')">
-      ${table(['Item', 'Customer', 'Pending qty', 'Already in racks', 'Date', 'Putaway qty + rack', 'Del'], rows.map(s => {
+      <input id="spsq" class="search" placeholder="🔍 Search — SO / item / material / stock no" value="${esc(pwQ)}" oninput="setQ(this,'pw')">
+      ${table(['Item', 'Pending qty', 'Already in racks', 'Date', 'Putaway qty + rack', 'Del'], rows.map(s => {
         const same = x => s.so_no ? (x.so_no === s.so_no && x.item_no === s.item_no) : (x.mat === s.mat && x.stkno === s.stkno);
         const inRack = D.stock.filter(x => x.id !== s.id && x.rack && x.bal > 0 && same(x)).reduce((a, x) => a + x.bal, 0);
-        return [key(s), cust(s), s.bal, inRack, s.d,
+        return [key(s), s.bal, inRack, s.d,
         `<span class="ib"><input id="pq${s.id}" type="number" min="1" max="${s.bal}" value="${s.bal}" style="width:80px" title="Qty to put away" oninput="pwHint(${s.id},${s.bal})"><input id="r${s.id}" placeholder="Rack">${cam('r' + s.id)}<button class="primary sm" onclick="pwSubmit(${s.id},${s.bal})">📥 Putaway</button><span id="pwh${s.id}" class="hint" style="margin:0"></span></span>`,
         delBtn('stock', s.id)]; }))}`);
   }
 
   else if (tab === 'Sales Order') {
-    const rows = D.so.filter(o => !soQ || [o.so_no, o.item_no, o.cust, o.d].join(' ').toUpperCase().includes(soQ.trim().toUpperCase()));
+    const rows = D.so.filter(o => !soQ || [o.so_no, o.item_no, o.d].join(' ').toUpperCase().includes(soQ.trim().toUpperCase()));
     m.innerHTML = panel('SO upload / entry', `
       <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_upload')"></label>
-        <button onclick="save({Data:[['SO','Item','Customer name (optional)','Virtual qty'],['SO001','ITEM-01','ABC Traders','10']]},'so_format')">⬇ Format</button></div>
-      <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="cu" placeholder="Customer name (optional)"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
+        <button onclick="save({Data:[['SO','Item','Virtual qty'],['SO001','ITEM-01','10']]},'so_format')">⬇ Format</button></div>
+      <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
       + panel(`Order status (${rows.length})`, `
-        <input id="sosq" class="search" placeholder="🔍 Search SO / item / customer" value="${esc(soQ)}" oninput="setQ(this,'so')">
-        ${table(['SO/Item', 'Customer', 'Virtual qty', 'Picked qty', 'Stock', 'Status', 'Date', 'View', 'Del'],
-          rows.map(o => [key(o), cust(o), o.need, prog(D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), o.need), soStockCell(o), badge(soStatus(o)), o.d, `<button class="sm" onclick="soView(${o.id})">View</button>`, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
+        <input id="sosq" class="search" placeholder="🔍 Search SO / item" value="${esc(soQ)}" oninput="setQ(this,'so')">
+        ${table(['SO/Item', 'Virtual qty', 'Picked qty', 'Stock', 'Status', 'Date', 'View', 'Del'],
+          rows.map(o => [key(o), o.need, prog(D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), o.need), soStockCell(o), badge(soStatus(o)), o.d, `<button class="sm" onclick="soView(${o.id})">View</button>`, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
   }
 
   else if (tab === 'Assign') {
@@ -512,6 +508,8 @@ function show(t) {
         `<button class="primary sm" onclick="packIt(${p.id})">📦 Packed</button>`, delBtn('pick', p.id)])));
   }
 
+
+  else if (tab === 'Production') prodScreen(m);
 
   else if (tab === 'Approvals') {
     const pend = D.dels.filter(d => d.status === 'pending'), done = D.dels.filter(d => d.status !== 'pending');
@@ -589,11 +587,10 @@ let n = 0;
 function addRow() {
   const sh = $('sheet'); if (!sh) return;
   const i = ++n, r = sh.insertRow(); r.dataset.n = i;
-  const cu = `<td><input id="cu${i}" placeholder="Customer name"><br>${aiBtn('cu' + i, 'cust')}</td>`;
   const rack = rackCol() ? `<td><input id="x${i}" placeholder="Rack">${cam('x' + i)}<br>${aiBtn('x' + i, 'rack')}</td>` : '';
   r.innerHTML = (tab === 'Stock' ? stMode : ibMode) === 'so'
-    ? `<td><input id="s${i}" placeholder="SO no">${cam('s' + i)}<br>${aiBtn('s' + i, 'so')}</td><td><input id="i${i}" placeholder="Item no"><br>${aiBtn('i' + i, 'item')}</td>${cu}<td><input id="c${i}" type="number" placeholder="Qty"><br>${aiBtn('c' + i, 'qty')}</td>${rack}`
-    : `<td><input id="m${i}" placeholder="Material description">${cam('m' + i)}<br>${aiBtn('m' + i, 'mat')}</td><td><input id="t${i}" placeholder="Stock no">${cam('t' + i)}<br>${aiBtn('t' + i, 'stkno')}</td>${cu}<td><input id="n${i}" type="number" placeholder="Qty"><br>${aiBtn('n' + i, 'qty')}</td>${rack}`;
+    ? `<td><input id="s${i}" placeholder="SO no">${cam('s' + i)}<br>${aiBtn('s' + i, 'so')}</td><td><input id="i${i}" placeholder="Item no"><br>${aiBtn('i' + i, 'item')}</td><td><input id="c${i}" type="number" placeholder="Qty"><br>${aiBtn('c' + i, 'qty')}</td>${rack}`
+    : `<td><input id="m${i}" placeholder="Material description">${cam('m' + i)}<br>${aiBtn('m' + i, 'mat')}</td><td><input id="t${i}" placeholder="Stock no">${cam('t' + i)}<br>${aiBtn('t' + i, 'stkno')}</td><td><input id="n${i}" type="number" placeholder="Qty"><br>${aiBtn('n' + i, 'qty')}</td>${rack}`;
 }
 
 /* ---------------- AI photo reading (Supabase Edge Function "ai-read") ---------------- */
@@ -712,7 +709,7 @@ async function aiAll() {
         const i = freeRow(), set = (p, v) => { const el = $(p + i); if (el && v) el.value = v; };
         if (mode === 'so') { set('s', x.so); set('i', x.item); set('c', x.qty); }
         else { set('m', x.mat); set('t', x.stkno); set('n', x.qty); }
-        set('cu', x.cust); set('x', x.rack); filled++;
+        set('x', x.rack); filled++;
       }
     } catch (e) { failed++; toast(`Photo ${k + 1}: ${e.message}`, 1); }
   }
@@ -721,12 +718,11 @@ async function aiAll() {
 }
 async function saveSheet() {
   const mode = tab === 'Stock' ? stMode : ibMode;
-  const cv = i => ($('cu' + i) || {}).value.trim();
   const p = [...$('sheet').rows].slice(1).map(r => +r.dataset.n)
     .filter(i => mode === 'so' ? $('s' + i).value.trim() : $('m' + i).value.trim())
     .map(i => mode === 'so'
-      ? { so: $('s' + i).value.trim(), item: $('i' + i).value.trim(), cust: cv(i), qty: +$('c' + i).value, rack: ($('x' + i) || {}).value || '' }
-      : { mat: $('m' + i).value.trim(), stkno: $('t' + i).value.trim(), cust: cv(i), qty: +$('n' + i).value, rack: ($('x' + i) || {}).value || '' });
+      ? { so: $('s' + i).value.trim(), item: $('i' + i).value.trim(), qty: +$('c' + i).value, rack: ($('x' + i) || {}).value || '' }
+      : { mat: $('m' + i).value.trim(), stkno: $('t' + i).value.trim(), qty: +$('n' + i).value, rack: ($('x' + i) || {}).value || '' });
   if (!p.length) return toast('Fill at least one complete row', 1);
   if (tab === 'Inbound' && rackCol() && p.some(x => !x.rack.trim())) return toast('Direct Putaway: enter / scan the rack in every row', 1);
   const bad = p.find(x => !rackOk(x.rack));
@@ -738,7 +734,7 @@ async function saveSheet() {
 }
 async function soAdd() {
   if (!$('so').value.trim() || !$('it').value.trim()) return toast('Enter SO no and Item no', 1);
-  const c = await act('w_upload_c', { p: [{ so: $('so').value.trim(), item: $('it').value.trim(), cust: $('cu').value.trim(), qty: +$('q').value || 0 }] });
+  const c = await act('w_upload_c', { p: [{ so: $('so').value.trim(), item: $('it').value.trim(), qty: +$('q').value || 0 }] });
   if (c !== null) c > 0 ? toast(c + ' SO line saved') : toast('Not saved — check the qty or a duplicate entry', 1);
 }
 
@@ -759,8 +755,8 @@ function backup() {
   if (!confirm('Download a full Excel backup of all data?')) return;
   const pk = (rows, cols) => [cols, ...rows.map(r => cols.map(c => r[c] ?? ''))];
   save({
-    'Stock': pk(D.stock, ['id', 'so_no', 'item_no', 'mat', 'stkno', 'cust', 'qty', 'bal', 'rack', 'd']),
-    'Sales Order': pk(D.so, ['id', 'so_no', 'item_no', 'cust', 'need', 'd']),
+    'Stock': pk(D.stock, ['id', 'so_no', 'item_no', 'mat', 'stkno', 'qty', 'bal', 'rack', 'd']),
+    'Sales Order': pk(D.so, ['id', 'so_no', 'item_no', 'need', 'd']),
     'Picks': pk(D.picks, ['id', 'so_id', 'so_no', 'item_no', 'qty', 'picked', 'packed', 'approved', 'picker', 'rack']),
     'Approvals': pk(D.dels, ['id', 'kind', 'tab', 'info', 'note', 'status', 'by_uid', 'at', 'act_at']),
     'Recycle Bin': pk(D.trash, ['id', 'tab', 'info', 'note', 'req_by', 'del_by', 'at', 'restored']),
@@ -840,9 +836,26 @@ async function delReq(t, id) {
 }
 
 /* ---------------- search (re-render + restore cursor) ---------------- */
+// redraw only what is below the Stock / Putaway search box, so the box (and the phone keyboard) stays as it is
+function swapList(oldP, newP) {
+  const a = oldP.querySelector('#ssq, #spsq'), b = newP.querySelector('#ssq, #spsq');
+  if (!a || !b) return false;
+  const x = oldP.querySelector('.scroll'), left = x ? x.scrollLeft : 0;
+  while (a.nextSibling) a.nextSibling.remove();
+  while (b.nextSibling) a.parentNode.appendChild(b.nextSibling);
+  oldP.querySelector('.bar').textContent = newP.querySelector('.bar').textContent;
+  const y = oldP.querySelector('.scroll'); if (y) y.scrollLeft = left;
+  return true;
+}
 function setQ(el, which) {
   const v = el.value;
   if (which === 'stock') stockQ = v; else if (which === 'so') soQ = v; else pwQ = v;
+  if (which !== 'so') {
+    PT = document.createElement('div'); show(tab); const nw = PT; PT = null;
+    const np = [...nw.children].find(c => c.querySelector('#' + el.id));
+    if (np) swapList(el.closest('.panel'), np);
+    return;
+  }
   show(tab);
   const e = $(el.id);
   if (e) { e.focus(); try { e.setSelectionRange(v.length, v.length); } catch (err) {} }
@@ -855,7 +868,7 @@ function report() {
   const f = $('f').value, t = $('to').value, ty = $('ty').value;
   const inDate = x => (!f || x.d >= f) && (!t || x.d <= t);
   rep = ty === 'SO STATUS'
-    ? [['Date', 'SO', 'Item', 'Customer', 'Virtual qty', 'Status'], ...D.so.filter(inDate).map(o => [o.d, o.so_no, o.item_no, o.cust || '', o.need, soStatus(o)])]
+    ? [['Date', 'SO', 'Item', 'Virtual qty', 'Status'], ...D.so.filter(inDate).map(o => [o.d, o.so_no, o.item_no, o.need, soStatus(o)])]
     : [['Date', 'Time', 'Action', 'SO', 'Item', 'Qty', 'Rack', 'User'],
        ...D.log.filter(x => inDate(x) && (ty === 'All' || x.action === ty))
          .map(x => [x.d, x.at ? new Date(x.at).toLocaleTimeString('en-IN') : '', x.action, x.so_no, x.item_no, x.qty, x.rack, x.uid])];
@@ -871,14 +884,13 @@ async function excel(input, fn) {
     return {
       so: get(/^(sales ?ord|so\b)/i), item: get(/^item/i),
       mat: get(/^material|^mat\b|^desc/i), stkno: get(/^stock ?no|^stk\b|^batch|^serial/i),
-      cust: get(/^cust|^party|^client/i),
       qty: Math.round(+get(fn === 'w_upload' ? /^virtual|^qty/i : /^qty/i).replace(/,/g, '')) || 0,
       rack: get(/^rack|^bin/i)
     };
   });
   let rows;
-  if (fn === 'w_upload') rows = p.filter(r => r.so).map(r => ({ so: r.so, item: r.item, cust: r.cust, qty: r.qty }));
-  else rows = p.map(r => r.mat ? { mat: r.mat, stkno: r.stkno, cust: r.cust, qty: r.qty, rack: r.rack } : { so: r.so, item: r.item, cust: r.cust, qty: r.qty, rack: r.rack }).filter(r => r.mat || r.so);
+  if (fn === 'w_upload') rows = p.filter(r => r.so).map(r => ({ so: r.so, item: r.item, qty: r.qty }));
+  else rows = p.map(r => r.mat ? { mat: r.mat, stkno: r.stkno, qty: r.qty, rack: r.rack } : { so: r.so, item: r.item, qty: r.qty, rack: r.rack }).filter(r => r.mat || r.so);
   if (!rows.length) return toast('No matching columns found — download the Format file and fill it in the same format', 1);
   const rpc = { w_receive: 'w_receive_c', w_upload: 'w_upload_c' }[fn] || fn;
   const c = await act(rpc, { p: rows });
@@ -893,8 +905,8 @@ async function save(sheets, name) {
 }
 function fmtInbound() {
   save({
-    'SO-Item': [['SO', 'Item', 'Customer name (optional)', 'Qty', 'Rack (optional)'], ['SO001', 'ITEM-01', 'ABC Traders', '10', 'A-01']],
-    'Material': [['Material description', 'Stock no', 'Customer name (optional)', 'Qty', 'Rack (optional)'], ['Hex bolt M6 x 20mm', 'STK-001', 'ABC Traders', '10', 'A-02']]
+    'SO-Item': [['SO', 'Item', 'Qty', 'Rack (optional)'], ['SO001', 'ITEM-01', '10', 'A-01']],
+    'Material': [['Material description', 'Stock no', 'Qty', 'Rack (optional)'], ['Hex bolt M6 x 20mm', 'STK-001', '10', 'A-02']]
   }, 'inbound_format');
 }
 
@@ -942,12 +954,14 @@ load();
   st.textContent = `.pbar{width:80px;height:7px;background:#dbe4f0;border-radius:4px;overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px}.pbar i{display:block;height:100%;background:var(--green)}
 @media(max-width:640px){
  button,input,select{min-height:40px;font-size:14px}.sm{padding:8px 12px;font-size:13px}
- .alv .scroll{max-height:none;border:0;background:none;overflow:visible}
- .alv table,.alv tbody,.alv tr,.alv td{display:block;width:100%}.alv thead{display:none}
- .alv tbody tr{background:#fff;border:1px solid var(--line);border-left:5px solid var(--pri);border-radius:6px;margin:0 0 10px;padding:4px 0;box-shadow:0 1px 4px #1f4e8c18}
- .alv td{display:flex;justify-content:space-between;align-items:center;gap:10px;white-space:normal;border:0;padding:6px 12px;text-align:right;background:none!important}
- .alv td:before{content:attr(data-label);font-weight:700;color:var(--mut);font-size:11.5px;text-align:left;flex:0 0 38%}
- .alv td:first-child{display:none}.alv .ib{justify-content:flex-end}
+ body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv .scroll{max-height:none;border:0;background:none;overflow:visible}
+ body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv table,body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv tbody,body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv tr,body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv td{display:block;width:100%}body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv thead{display:none}
+ body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv tbody tr{background:#fff;border:1px solid var(--line);border-left:5px solid var(--pri);border-radius:6px;margin:0 0 10px;padding:4px 0;box-shadow:0 1px 4px #1f4e8c18}
+ body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv td{display:flex;justify-content:space-between;align-items:center;gap:10px;white-space:normal;border:0;padding:6px 12px;text-align:right;background:none!important}
+ body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv td:before{content:attr(data-label);font-weight:700;color:var(--mut);font-size:11.5px;text-align:left;flex:0 0 38%}
+ body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv td:first-child{display:none}body:not([data-tab=Stock]):not([data-tab=Putaway]) .alv .ib{justify-content:flex-end}
+ body[data-tab=Stock] .alv .scroll,body[data-tab=Putaway] .alv .scroll{overflow:auto;-webkit-overflow-scrolling:touch}
+ body[data-tab=Putaway] .alv .ib{flex-wrap:nowrap}
 }`;
   document.head.appendChild(st);
 })();
@@ -1045,9 +1059,9 @@ function printPick(so) {
   }).sort((a, b) => String(a.sort).localeCompare(String(b.sort), undefined, { numeric: true }));
   const sum = f => lines.reduce((n, x) => n + f(x), 0);
   printWin('Pick list', `<style>@page{size:A4 landscape;margin:8mm}body{font-size:11px}td,th{padding:4px}</style><h3>Pick list — ${who} — ${new Date().toLocaleString()}</h3><p>SO: ${esc([...new Set(rows.map(p => p.so_no))].join(', '))}</p>
-  <table><tr><th>#</th><th>Rack to pick (qty)</th><th>SO No</th><th>Customer</th><th>Item / Material</th><th>Order qty</th><th>Pick task qty</th><th>Stock available</th><th>Picked qty</th><th>Picked from rack</th><th>Picked by</th><th>Remaining</th><th>✔</th></tr>${lines.map(({ p, st, go, done }, i) =>
-    `<tr><td>${i + 1}</td><td>${go || '—'}</td><td>${esc(p.so_no)}</td><td>${esc(custOf(p.so_no) || '—')}</td><td>${esc(p.item_no)}</td><td>${st.soQty}</td><td>${p.qty}</td><td>${st.found}</td><td>${p.picked}</td><td>${done || '—'}</td><td>${p.picked ? uname(p.picker) : '—'}</td><td>${p.qty - p.picked}</td><td></td></tr>`).join('')}
-  <tr><th colspan="6">Total</th><th>${sum(x => x.p.qty)}</th><th></th><th>${sum(x => x.p.picked)}</th><th></th><th></th><th>${sum(x => x.p.qty - x.p.picked)}</th><th></th></tr></table>`);
+  <table><tr><th>#</th><th>Rack to pick (qty)</th><th>SO No</th><th>Item / Material</th><th>Order qty</th><th>Pick task qty</th><th>Stock available</th><th>Picked qty</th><th>Picked from rack</th><th>Picked by</th><th>Remaining</th><th>✔</th></tr>${lines.map(({ p, st, go, done }, i) =>
+    `<tr><td>${i + 1}</td><td>${go || '—'}</td><td>${esc(p.so_no)}</td><td>${esc(p.item_no)}</td><td>${st.soQty}</td><td>${p.qty}</td><td>${st.found}</td><td>${p.picked}</td><td>${done || '—'}</td><td>${p.picked ? uname(p.picker) : '—'}</td><td>${p.qty - p.picked}</td><td></td></tr>`).join('')}
+  <tr><th colspan="5">Total</th><th>${sum(x => x.p.qty)}</th><th></th><th>${sum(x => x.p.picked)}</th><th></th><th></th><th>${sum(x => x.p.qty - x.p.picked)}</th><th></th></tr></table>`);
 }
 
 /* ---- notifications ---- */
@@ -1104,6 +1118,7 @@ async function putRev(id) {
 const _show = show;
 show = function (t) {
   _show(t);
+  document.body.dataset.tab = tab;
   try { if (tab !== 'Picking' && PM != null) closePick(); if (tab === 'Picking') pickSwap(); v11Extras(); renderPM(); sapAfter(); } catch (e) { console.error(e); }
 };
 function v11Extras() {
@@ -1122,8 +1137,8 @@ function v11Extras() {
   if (tab === 'Picking') m.insertAdjacentHTML('afterbegin', `<div class="btns" style="margin:0 0 10px">${btn('printPick', '🖨 Print pick list')}</div>`);
   if (tab === 'Putaway' && isBoss()) {
     const rows = D.stock.filter(s => s.rack && s.bal > 0 && s.bal === s.qty && !(s.so_no && D.picks.some(p => p.so_no === s.so_no && p.item_no === s.item_no && p.picked > 0)));
-    m.insertAdjacentHTML('beforeend', panel(`Putaway reverse (${rows.length})`, table(['Item', 'Customer', 'Qty', 'Rack', 'Date', 'Reverse'],
-      rows.map(s => [key(s), cust(s), s.bal, esc(s.rack), s.d, `<button class="danger sm" onclick="putRev(${s.id})">⟲ Reverse</button>`])) + '<p class="hint">Only stock that is not picked yet can be reversed — it goes back to Putaway pending.</p>'));
+    m.insertAdjacentHTML('beforeend', panel(`Putaway reverse (${rows.length})`, table(['Item', 'Qty', 'Rack', 'Date', 'Reverse'],
+      rows.map(s => [key(s), s.bal, esc(s.rack), s.d, `<button class="danger sm" onclick="putRev(${s.id})">⟲ Reverse</button>`])) + '<p class="hint">Only stock that is not picked yet can be reversed — it goes back to Putaway pending.</p>'));
   }
   if (tab === 'Reports') {
     const loc = new Date(Date.now() - new Date().getTimezoneOffset() * 60000), today = loc.toISOString().slice(0, 10), wk = new Date(loc - 6 * 864e5).toISOString().slice(0, 10);
@@ -1199,16 +1214,15 @@ function pickRecord() {
   const tools = `<div class="btns" style="margin:0 0 10px"><button class="sm" onclick="selAll(true)">☑ Select all</button><button class="sm" onclick="selAll(false)">Clear</button>
     <select onchange="ASG=this.value"><option value="">Choose picker</option>${D.users.filter(u => u.role !== 'pending').map(u => `<option value="${u.id}" ${u.id === ASG ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>
     <button class="sm primary" onclick="mergeAssign()">🧺 Merge & Assign (<span class="selN">${SEL.size}</span>)</button><button class="sm" onclick="printSel()">🖨 Pick list</button></div>`;
-  return panel(`Picking Record — live status (${list.length})`, tools + table(['Select', 'SO No', 'Customer', 'Picker', 'Lines', 'Qty', 'Picked', 'Remaining', 'Status'], list.map(([so, a]) => {
+  return panel(`Picking Record — live status (${list.length})`, tools + table(['Select', 'SO No', 'Picker', 'Lines', 'Qty', 'Picked', 'Remaining', 'Status'], list.map(([so, a]) => {
     const q = sum(a, 'qty'), k = sum(a, 'picked');
     const st = k >= q ? 'Picked — packing pending' : a.some(p => p.picked < p.qty && !p.picker) ? 'Assign pending' : k ? 'Picking in progress' : 'Picking pending';
-    return [`<input type="checkbox" class="sosel" data-so="${esc(so)}" ${SEL.has(so) ? 'checked' : ''} onchange="selSO(this)">`, esc(so), esc(custOf(so) || '—'),
+    return [`<input type="checkbox" class="sosel" data-so="${esc(so)}" ${SEL.has(so) ? 'checked' : ''} onchange="selSO(this)">`, esc(so),
       [...new Set(a.filter(p => p.picker).map(p => uname(p.picker)))].join(', ') || '—', a.length, q, prog(k, q), q - k, badge(st)];
   })));
 }
 const pickGroups = () => { const g = {}; D.picks.filter(p => p.approved && p.picker === D.me.id).forEach(p => (g[p.so_no] = g[p.so_no] || []).push(p)); return Object.entries(g).filter(([, a]) => a.some(p => p.picked < p.qty)); };
 const fifoRack = p => { const r = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id)[0]; return r ? r.rack : (p.rack || ''); };
-const custOf = so => ((D.so.find(x => x.so_no === so && x.cust) || {}).cust) || ((D.stock.find(x => x.so_no === so && x.cust) || {}).cust) || '';
 const lineMx = p => Math.min(p.qty - p.picked, pickStock(p).found);
 
 // every location holding this SO + Item (oldest first). rack '' = Putaway area (only after approval)
@@ -1267,7 +1281,7 @@ function pickSwap() {
     const stt = open.every(p => lineMx(p) <= 0) ? (open.some(p => pickStock(p).putLocked > 0) ? 'Putaway — approval needed' : 'No stock') : open.some(p => lineMx(p) < p.qty - p.picked) ? 'Short stock — pending' : 'Ready';
     const o = D.so.find(x => x.so_no === so);
     const pendN = n - g, can = open.reduce((x, p) => x + lineMx(p), 0);
-    return `<div class="pc2" data-so="${esc(so)}" onclick="openPick(this.dataset.so)"><div class="pc2h"><span><small>SO No</small><br><b>${esc(so)}</b></span>${badge(stt)}</div><div class="pc2c"><small>Customer</small> <b>${esc(custOf(so) || '—')}</b></div><div class="pc2c"><small>Location</small> <b>${esc(locText(open))}</b></div><div class="pc2c"><small>Items</small> <b>${a.slice(0, 3).map(p => esc(p.item_no)).join(', ')}${a.length > 3 ? ' +' + (a.length - 3) + ' more' : ''}</b></div>
+    return `<div class="pc2" data-so="${esc(so)}" onclick="openPick(this.dataset.so)"><div class="pc2h"><span><small>SO No</small><br><b>${esc(so)}</b></span>${badge(stt)}</div><div class="pc2c"><small>Location</small> <b>${esc(locText(open))}</b></div><div class="pc2c"><small>Items</small> <b>${a.slice(0, 3).map(p => esc(p.item_no)).join(', ')}${a.length > 3 ? ' +' + (a.length - 3) + ' more' : ''}</b></div>
       <div class="pcg"><div><small>Items</small><b>${a.length}</b></div><div><small>Required</small><b>${n}</b></div><div><small>Picked</small><b>${g}</b></div><div><small>Pending</small><b>${pendN}</b></div><div><small>Can pick now</small><b>${can}</b></div></div>${prog(g, n)}</div>`;
   }).join('');
   const all = G.flatMap(([, a]) => a), open = all.filter(p => p.picked < p.qty);
@@ -1307,7 +1321,6 @@ function renderPM() {
       <div class="pl psoh" onclick="pmToggle(${p.id},this)"><span class="pn">${i + 1}</span>
         <div class="pf"><small>SO No</small><b>${esc(p.so_no)}</b></div>
         <div class="pf pi"><small>Item / Material</small><b>${esc(p.item_no)}</b></div>
-        <div class="pf"><small>Customer</small><b>${esc(custOf(p.so_no) || '—')}</b></div>
         <div class="pf"><small>To pick</small><b>${pend}</b></div>
         <div class="pf"><small>Stock</small><b>${locs.reduce((a, l) => a + l.bal, 0)}</b></div>
         <div class="pf"><small>Racks</small><b>${count}</b></div><i class="psoa">▶</i></div>
@@ -1315,9 +1328,9 @@ function renderPM() {
   }).join('');
   const rows = all.map(p => { const pend = p.qty - p.picked, f = pickStock(p).found, mx = Math.min(pend, f);
     return `<tr>${multi ? `<td>${esc(p.so_no)}</td>` : ''}<td>${esc(p.item_no)}</td><td>${p.qty}</td><td>${pend > 0 ? f : '—'}</td><td>${p.picked}</td><td>${badge(pend <= 0 ? 'Done' : mx <= 0 ? (pickStock(p).putLocked ? 'Putaway — approval needed' : 'No stock') : mx < pend ? 'Short stock — pending' : 'Ready')}</td></tr>`; }).join('');
-  const title = multi ? `Merged Picking — ${PM.length} SO` : `Picking — SO ${esc(PM)}${custOf(PM) ? ' • ' + esc(custOf(PM)) : ''}`;
+  const title = multi ? `Merged Picking — ${PM.length} SO` : `Picking — SO ${esc(PM)}`;
   const info = multi ? `<div class="pf"><small>SO Nos</small><b>${esc(pmName())}</b></div>`
-    : `<div class="pf"><small>SO No</small><b>${esc(PM)}</b></div><div class="pf"><small>Customer</small><b>${esc(custOf(PM) || '—')}</b></div>`;
+    : `<div class="pf"><small>SO No</small><b>${esc(PM)}</b></div>`;
   el.innerHTML = `<div class="pmw"><div class="pmt"><span>${title}</span><button onclick="closePick()">✖</button></div><div class="pmb">
     <div class="pmh">${info}<div>${prog(got, need)} ${need ? Math.round(got / need * 100) : 0}%</div></div>
     <div class="pmsec">🚶 Click an SO row to see all its racks</div>${lines}
@@ -1405,9 +1418,9 @@ body.dark .ptitle,body.dark .panel>.bar{background:#1b2a3d;color:#e4ebf5}body.da
   hd.insertBefore(r, hd.querySelector('#who'));
 })();
 
-const TABS = [['Home', null], ['Inbound', ['Inbound', 'Putaway']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing']], ['Stock', ['Stock']], ['Reports & Logs', ['Reports', 'Recycle Bin']], ['Admin', ['Approvals', 'Users']]];
-const TGI = { 'Home': 'Home', 'Inbound': 'Inbound', 'Outbound': 'Packing', 'Stock': 'Stock', 'Reports & Logs': 'Reports', 'Admin': 'Users' };
-const TITLE = { 'Home': 'Dashboard', 'Inbound': 'Goods Receipt (Inbound)', 'Putaway': 'Putaway Confirmation', 'Stock': 'Stock Overview', 'Sales Order': 'Create Sales Order', 'Assign': 'Assign Picker', 'Picking': 'Pick & Confirm', 'Packing': 'Packing', 'Approvals': 'Approval Worklist', 'Recycle Bin': 'Recycle Bin', 'Reports': 'Reports & Logs', 'Users': 'Users & Permissions' };
+const TABS = [['Home', null], ['Inbound', ['Inbound', 'Putaway']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Packing']], ['Stock', ['Stock']], ['Production', ['Production']], ['Reports & Logs', ['Reports', 'Recycle Bin']], ['Admin', ['Approvals', 'Users']]];
+const TGI = { 'Home': 'Home', 'Inbound': 'Inbound', 'Outbound': 'Packing', 'Stock': 'Stock', 'Production': 'Production', 'Reports & Logs': 'Reports', 'Admin': 'Users' };
+const TITLE = { 'Home': 'Dashboard', 'Inbound': 'Goods Receipt (Inbound)', 'Putaway': 'Putaway Confirmation', 'Stock': 'Stock Overview', 'Sales Order': 'Create Sales Order', 'Assign': 'Assign Picker', 'Picking': 'Pick & Confirm', 'Packing': 'Packing', 'Production': 'Production Material Register', 'Approvals': 'Approval Worklist', 'Recycle Bin': 'Recycle Bin', 'Reports': 'Reports & Logs', 'Users': 'Users & Permissions' };
 const tabHist = [];
 function pendCounts() {
   return { 'Putaway': D.stock.filter(s => !s.rack).length, 'Assign': D.picks.filter(p => p.picked < p.qty && !p.picker).length,
@@ -1474,3 +1487,56 @@ async function putAsk(id) {
     toast('Approval request sent — you can pick after it is approved');
 }
 document.head.insertAdjacentHTML('beforeend', '<style>.selb{display:inline-flex;align-items:center;gap:5px;font-weight:700;cursor:pointer;padding:2px 0}.selb input{display:inline-block!important;width:18px;height:18px;margin:0}</style>');
+/* ---- Production material register: given to store / taken back (separate from main stock) ---- */
+async function prodLoad() {
+  if (!can('Production')) return;
+  const from = () => db.from('prod_hold').select('*').order('id', { ascending: false });
+  try {
+    const [open, all, out] = await Promise.all([from().gt('bal', 0), from().limit(1000),
+      db.from('prod_issue').select('*, prod_hold(so_no,item_no,mat,stkno)').order('id', { ascending: false }).limit(1000)]);
+    const e = open.error || all.error || out.error;
+    if (e) { PR.err = e.message; return; }
+    PR = { hold: [...new Map([...all.data, ...open.data].map(r => [r.id, r])).values()], out: out.data, err: '' };
+    if (!prCh) {   // own channel, so the main live updates are not affected
+      prCh = db.channel('ewms-prod');
+      ['prod_hold', 'prod_issue'].forEach(t => prCh.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => { if (D) refreshSoon(); }));
+      prCh.subscribe();
+    }
+  } catch (e) { PR.err = e.message || String(e); }
+}
+const prWhat = r => [r.so_no && `SO ${r.so_no}${r.item_no ? '/' + r.item_no : ''}`, r.mat, r.stkno].filter(Boolean).map(esc).join(' • ');
+const prTime = t => esc(new Date(t).toLocaleString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }));
+function prodScreen(m) {
+  if (PR.err) { m.innerHTML = panel('Production', `<p class="hint">Could not load: ${esc(PR.err)}. Run production.sql in Supabase, then refresh.</p>`); return; }
+  const open = PR.hold.filter(h => h.bal > 0).sort((a, b) => a.id - b.id);
+  const names = [...new Set([...PR.hold.map(h => h.given_by), ...PR.out.map(o => o.taken_by)])];
+  const hist = [...PR.hold.map(h => ({ at: h.at, type: 'Given to store', what: prWhat(h), qty: h.qty, who: h.given_by, note: h.note, uid: h.uid })),
+    ...PR.out.map(o => ({ at: o.at, type: 'Taken back', what: prWhat(o.prod_hold || {}), qty: o.qty, who: o.taken_by, note: o.note, uid: o.uid }))]
+    .sort((a, b) => new Date(b.at) - new Date(a.at));
+  m.innerHTML = panel('Material given to store (date & time are automatic)', `
+      <datalist id="prnames">${names.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+      <div class="ib"><input id="prso" placeholder="SO no">${cam('prso')}<input id="pritem" placeholder="Item no"><input id="prmat" placeholder="Material">${cam('prmat')}<input id="prstk" placeholder="Stock no">
+      <input id="prqty" type="number" min="0" placeholder="Qty"><input id="prby" list="prnames" placeholder="Given by (name)"><input id="prrack" placeholder="Kept at (rack)"><input id="prnote" placeholder="Note"><button class="primary" onclick="prodIn()">💾 Save</button></div>
+      <p class="hint">Enter SO no or Material, the qty and the name of the person who gave it.</p>`)
+    + panel(`In store now (${open.length})`, table(['SO / Material', 'Given on', 'Given by', 'Given qty', 'Taken back', 'Balance', 'Rack', 'Note', 'Take back'],
+      open.map(h => [prWhat(h), prTime(h.at), esc(h.given_by), h.qty, h.qty - h.bal, h.bal, esc(h.rack || '—'), esc(h.note || '—'),
+        `<span class="ib"><input id="prq${h.id}" type="number" min="0" max="${h.bal}" placeholder="Qty" style="width:80px"><input id="prw${h.id}" list="prnames" placeholder="Taken by (name)"><input id="prn${h.id}" placeholder="Note"><button class="primary sm" onclick="prodOut(${h.id},${h.bal})">📤 Give back</button></span>`])))
+    + panel(`History (${hist.length})`, table(['Date & time', 'Type', 'SO / Material', 'Qty', 'Person', 'Note', 'Entry by'],
+      hist.map(r => [prTime(r.at), badge(r.type), r.what, r.qty, esc(r.who), esc(r.note || '—'), esc(r.uid || '—')])));
+}
+async function prodIn() {
+  const v = k => $('pr' + k).value.trim();
+  const p = { so: v('so'), item: v('item'), mat: v('mat'), stkno: v('stk'), qty: +v('qty'), by: v('by'), rack: v('rack'), note: v('note') };
+  if (!p.so && !p.mat) return toast('Enter SO no or Material', 1);
+  if (!(p.qty > 0)) return toast('Enter the qty', 1);
+  if (!p.by) return toast('Enter who gave the material', 1);
+  if (await act('w_prod_in', { p }) !== null) toast('Saved — material is now in the store');
+}
+async function prodOut(id, bal) {
+  const q = +$('prq' + id).value, who = $('prw' + id).value.trim();
+  if (!(q > 0)) return toast('Enter the qty', 1);
+  if (q > bal) return toast(`Only ${bal} left in store`, 1);
+  if (!who) return toast('Enter who is taking the material', 1);
+  if (!confirm(`Give ${q} of ${bal} to ${who}?`)) return;
+  if (await act('w_prod_out', { p_id: id, p_qty: q, p_by: who, p_note: $('prn' + id).value.trim() }) !== null) toast(`${q} given to ${who}`);
+}
