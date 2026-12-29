@@ -7,10 +7,16 @@ const BTN = {
   'Inbound': [['Add row', on('addRow')], ['Save entry', on('saveSheet')], ['AI photo upload', `${on('aiAll')},${on('aiField')}`], ['Excel upload', 'label:has(input[onchange*="w_receive"]),input[onchange*="w_receive"]'], ['Format download', on('fmtInbound')], ['Direct putaway', 'label:has(input[onchange^="setDirect"])']],
   'Putaway': [['Putaway', on('pwSubmit')], ['Add racks', on('rackAdd')], ['Reverse putaway', on('putRev')], ['Delete', '', 1]],
   'Stock': [['Add', '', 1], ['Edit', '', 1], ['Delete', '', 1], ['Excel download', on('stockExcel')], ['Print QR labels', on('printStock')], ['Print rack labels', on('printRacks')]],
-  'Sales Order': [['Excel upload', 'label:has(input[onchange*="w_upload"]),input[onchange*="w_upload"]'], ['Format download', '[onclick*="so_format"]'], ['Save SO', on('soAdd')], ['View', on('soView')], ['Delete', '', 1]],
+  'Sales Order': [['Excel upload', 'label:has(input[onchange*="w_upload"]),input[onchange*="w_upload"]'], ['Format download', '[onclick*="so_format"]'], ['Save SO', `${on('soAdd')},${on('plPunch')},${on('plRow')}`], ['View', on('soView')], ['Delete', '', 1]],
   'Assign': [['Assign picker', 'select[onchange*="w_assign"]'], ['Unassign', on('pickBack')], ['Merge & assign', on('mergeAssign')], ['Print pick list', `${on('printSel')},${on('printPick')}`], ['Delete', '', 1]],
-  'Picking': [['Submit picking', `${on('pickSubmit')},${on('pickAll')},${on('pickLoc')}`], ['Print pick list', on('printPick')], ['Putaway-area approval', on('putAsk')], ['Back', '', 1], ['Reverse', '', 1], ['Delete', '', 1]],
-  'Manual Picking': [['Generate pick list', on('mpGen')], ['View', on('mpView')], ['Print', on('mpPrint')], ['Read photo (AI)', on('mpPhoto')], ['Manual entry', `${on('mpReview')},${on('mpSend')}`], ['Delete request', on('mpDelReq')]],
+  'Picking': [['Open pick window', `${on('openPick')},${on('openMine')}`], ['Submit picking', `${on('pickSubmit')},${on('pickAll')},${on('pickLoc')}`], ['Print pick list', on('printPick')], ['Putaway-area approval', on('putAsk')], ['Back', '', 1], ['Reverse', '', 1], ['Delete', '', 1]],
+  'Pick List': [['Manual open picking', `[onclick="plTab('manual')"]`], ['Online open picking', `[onclick="plTab('online')"]`], ['All picking history', `[onclick="plTab('history')"]`],
+    ['View', 'td [onclick^="plView("]:not([onclick*="true"]):not([onclick*="false"])'], ['Edit', 'td [onclick^="plView("][onclick$="true)"]'],
+    ['Manual pick', `[onclick^="plMode("][onclick$="'manual')"]`], ['Switch to online', `[onclick^="plMode("][onclick$="'online')"]`],
+    ['Pick (single line)', `${on('plPickOne')},select[onchange^="plRackSet("],input[id^="plq"]`], ['Manual pick ticked', `${on('plPick')},input[title="Select for bulk manual pick"]`],
+    ['Assign picker', 'select[onchange^="plAssign("]'], ['Add SO line', 'select[onchange^="plAdd("]'], ['Make pick list', on('plMake')],
+    ['Remove line', on('plRemove')], ['Delete pick (reverse)', on('pickReverse')], ['Delete pick list', on('plDelete')],
+    ['Print', on('plPrint')], ['Date report (Excel)', on('plReport')], ['Export table', on('tExport')]],
   'Packing': [['Packed', on('packIt')], ['Delete', '', 1]],
   'Production': [['Save material', on('prodIn')], ['Give back', on('prodOut')]],
   'Approvals': [['Approve / Reject', `${on('decide')},${on('mpDecide')},${on('mpDelDecide')}`]],
@@ -18,9 +24,11 @@ const BTN = {
   'Reports': [['Excel download', '[onclick*="\'report\'"]'], ['Full backup', on('backup')]]
 };
 Object.keys(BTN).forEach(m => { if (m !== 'Home' && !BTN[m].some(b => b[0] === 'Export table')) BTN[m].push(['Export table', on('tExport')]); });
-const GROUPS = [['System', ['Home', 'Reports', 'Recycle Bin', 'Approvals']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Assign', 'Picking', 'Manual Picking', 'Packing']], ['Production', ['Production']]];
+const GROUPS = [['System', ['Home', 'Reports', 'Recycle Bin', 'Approvals']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Pick List', 'Assign', 'Picking', 'Packing']], ['Production', ['Production']]];
 const ROLE = { superadmin: 'Super Admin', admin: 'Admin', store: 'Store', sales: 'Sales', picker: 'Picker', packer: 'Packer', pending: 'Pending' };
 let prof = {}, q = '', err = '', last = 0;
+
+window.umHidden = k => !!D && !!D.me && D.me.role !== 'superadmin' && ((prof[D.me.id] || {}).hidden || []).includes(k);
 
 /* hide switched-off buttons with CSS, so re-renders and popups are covered too */
 const style = document.head.appendChild(document.createElement('style'));
@@ -38,7 +46,7 @@ async function fetchProf(force) {
   const r = await db.from('user_profile').select('*');
   err = r.error ? r.error.message : '';
   if (!r.error) prof = Object.fromEntries(r.data.map(x => [x.id, x]));
-  applyHidden(); if (tab === 'Users') draw();
+  applyHidden(); if (tab === 'Users') draw(); else if (tab === 'Pick List') softPaint();
 }
 
 /* ---- users screen ---- */

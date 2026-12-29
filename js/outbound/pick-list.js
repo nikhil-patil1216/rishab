@@ -1,0 +1,279 @@
+/* Outbound: multi-line SO punch + Pick List module */
+(() => {
+const T = 'Pick List', blank = () => ({ so: '', item: '', mat: '', descr: '', qty: '' });
+const COLS = [['so', 'SO no *'], ['item', 'Item *'], ['mat', 'Material no'], ['descr', 'Description'], ['qty', 'Qty *']];
+let rows = [blank(), blank(), blank()], size = '', lists = [], lines = [], extra = {}, err = '', last = 0;
+const sel = new Set();
+let view = null, editing = false;   // pick list opened with View / Edit
+const rackSel = {};
+let plt = 'manual', dFrom = '', dTo = '';   // Pick List tab + date filter
+
+PERMS.push(T); NAV[2][1].splice(1, 0, T); TABS[2][1].splice(1, 0, T);
+TITLE[T] = T; ICON[T] = '📝'; SVGP[T] = SVGP['Sales Order'];
+
+const plNo = id => 'PL-' + String(id).padStart(2, '0');
+const same = (a, b) => String(a).trim().toUpperCase() === String(b).trim().toUpperCase();
+const tasks = id => D.picks.filter(p => p.so_id === id);
+const picked = o => tasks(o.id).reduce((a, p) => a + p.picked, 0);
+const open = o => tasks(o.id).find(p => p.picked < p.qty);
+const listed = id => lines.some(l => l.so_id === id);
+
+async function fetchAll(force) {
+  if (!force && Date.now() - last < 5000) return;
+  last = Date.now();
+  const [a, b, c] = await Promise.all(['pick_lists', 'pick_list_lines', 'so_extra'].map(t => db.from(t).select('*')));
+  err = (a.error || b.error || c.error || {}).message || '';
+  if (err) return;
+  lists = a.data.sort((x, y) => y.id - x.id); lines = b.data; extra = Object.fromEntries(c.data.map(x => [x.so_id, x]));
+  if (tab === T || tab === 'Sales Order') softPaint();
+}
+const ok = r => { if (r.error) toast(r.error.message, 1); return !r.error; };
+
+/* one list for every n SO numbers (n blank = everything in one list) */
+async function makeLists(ids, n) {
+  const g = {};
+  D.so.filter(o => ids.includes(o.id) && !listed(o.id)).forEach(o => (g[o.so_no] = g[o.so_no] || []).push(o.id));
+  const all = Object.values(g); if (!all.length) return toast('No new lines for a pick list', 1);
+  n = n > 0 ? n : all.length;
+  for (let i = 0; i < all.length; i += n) {
+    const r = await db.from('pick_lists').insert({}).select().single(); if (!ok(r)) return;
+    if (!ok(await db.from('pick_list_lines').insert(all.slice(i, i + n).flat().map(so_id => ({ so_id, list_id: r.data.id }))))) return;
+    toast(plNo(r.data.id) + ' created');
+  }
+  sel.clear(); await fetchAll(true);
+}
+
+/* ---- punch ---- */
+window.plSet = (i, k, v) => rows[i][k] = v;
+window.plRow = () => { rows.push(blank()); softRedraw(); };
+window.plSize = v => size = v;
+window.plPaste = (e, i) => {
+  const t = e.clipboardData.getData('text'); if (!/[\t\n]/.test(t)) return;
+  e.preventDefault();
+  t.trim().split(/\r?\n/).forEach((s, n) => { const c = s.split('\t'); rows[i + n] = Object.fromEntries(COLS.map(([k], j) => [k, (c[j] || '').trim()])); });
+  softRedraw();
+};
+const punchHtml = () => `<div id="sheet"><div class="scroll"><table><tr><th>#</th>${COLS.map(c => `<th>${c[1]}</th>`).join('')}</tr>${rows.map((r, i) => `<tr><td>${i + 1}</td>${COLS.map(([k]) => `<td><input value="${esc(r[k])}" oninput="plSet(${i},'${k}',this.value)" ${k === 'so' ? `onpaste="plPaste(event,${i})"` : ''}></td>`).join('')}</tr>`).join('')}</table></div>
+  <div class="btns"><button onclick="plRow()">➕ Row</button><button class="primary" onclick="plPunch()">💾 Save SO + pick list</button></div></div>`;
+function softRedraw() { const s = $('sheet'); if (s) s.outerHTML = punchHtml(); }
+window.plPunch = async () => {
+  const use = rows.filter(r => r.so || r.item || r.qty);
+  if (!use.length || use.some(r => !r.so.trim() || !r.item.trim() || !(+r.qty > 0))) return toast('Every row needs SO, Item and Qty', 1);
+  await fetchAll(true); if (err) return toast('Run pick_list.sql first: ' + err, 1);
+  const before = new Set(D.so.map(o => o.id));
+  if (await act('w_upload_c', { p: use.map(r => ({ so: r.so.trim(), item: r.item.trim(), qty: +r.qty })) }) === null) return;
+  const made = D.so.filter(o => !before.has(o.id));
+  if (!made.length) return toast('Not saved — duplicate SO/Item?', 1);
+  const ex = made.map(o => { const r = use.find(x => same(x.so, o.so_no) && same(x.item, o.item_no)) || {}; return { so_id: o.id, mat: r.mat || '', descr: r.descr || '' }; });
+  ok(await db.from('so_extra').upsert(ex));
+  if (made.length < use.length) toast(`${use.length - made.length} line(s) not saved`, 1);
+  rows = [blank(), blank(), blank()]; softRedraw();
+  await makeLists(made.map(o => o.id), 0);
+};
+
+/* ---- pick list screen ---- */
+window.plTick = (id, v) => v ? sel.add(id) : sel.delete(id);
+window.plMake = async () => { await makeLists([...sel], 0); show(tab); };
+
+const info = o => {
+  const p = open(o), st = D.stock.filter(s => s.so_no === o.so_no && s.item_no === o.item_no && s.bal > 0);
+  return { p, avail: p ? pickStock(p).found : 0, mat: (extra[o.id] || {}).mat || (st.find(s => s.mat) || {}).mat || '',
+    descr: (extra[o.id] || {}).descr || '', locs: [...new Set(st.map(s => s.rack || 'Putaway'))].join(', ') };
+};
+const HEAD = ['SO', 'Item', 'Material no', 'Description', 'Order qty', 'Picked', 'Available', 'Location', 'Remark', '✔'];
+const listOrders = id => lines.filter(l => l.list_id === id).map(l => ({ l, o: D.so.find(o => o.id === l.so_id) })).filter(x => x.o);
+
+window.plRemark = async (so_id, v) => { if (ok(await db.from('pick_list_lines').update({ remark: v }).eq('so_id', so_id))) fetchAll(true); };
+window.plRemove = async so_id => { if (confirm('Remove this line from the pick list?') && ok(await db.from('pick_list_lines').delete().eq('so_id', so_id))) { await fetchAll(true); show(tab); } };
+window.plDelete = async id => { if (confirm(`Delete ${plNo(id)}? SO lines go back to pending.`) && ok(await db.from('pick_lists').delete().eq('id', id))) { if (view === id) view = null; await fetchAll(true); show(tab); } };
+window.plAssign = async (id, user) => {
+  let n = 0;
+  for (const { o } of listOrders(id)) { const p = open(o); if (p && p.picker !== user) { if (await act('w_assign', { p: p.id, p_user: user }) === null) break; n++; } }
+  toast(n + ' line(s) assigned'); ok(await db.from('pick_lists').update({ mode: 'online' }).eq('id', id)); await fetchAll(true); show(tab);
+};
+/* same as the Picking screen: send the real rack name, oldest stock first, then confirm the balance went down */
+const balOf = p => D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no).reduce((a, s) => a + s.bal, 0);
+async function pickFrom(p, q, rack) {
+  const locs = pickLocs(p).filter(l => !rack || l.rack === rkN(rack)), before = balOf(p);
+  let left = q;
+  for (const l of locs) {
+    const take = Math.min(left, l.bal); if (take <= 0) continue;
+    if (await act('w_pick', { p: p.id, p_rack: l.rack, p_qty: take }) === null) return false;
+    left -= take;
+    if (!left) break;
+  }
+  if (left === q) { toast('No stock location found for this line', 1); return false; }
+  const cut = before - balOf(p);
+  if (cut !== q - left) { toast(`Stock not updated correctly: picked ${q - left}, balance reduced by ${cut}. Check the Stock screen.`, 1); return false; }
+  return true;
+}
+window.plPick = async id => {
+  const jobs = listOrders(id).filter(x => sel.has(x.o.id)).map(x => info(x.o)).filter(x => x.p && x.avail > 0);
+  if (!jobs.length) return toast('Tick lines that have available stock', 1);
+  if (!confirm(`Manual pick ${jobs.length} line(s)? Stock will be deducted.`)) return;
+  let n = 0;
+  for (const { p, avail } of jobs) {
+    const q = Math.min(p.qty - p.picked, avail);
+    if ((!p.approved || p.picker !== D.me.id) && await act('w_assign', { p: p.id, p_user: D.me.id }) === null) break;
+    if (!await pickFrom(p, q, '')) break;
+    n++; sel.delete(p.so_id);
+    if (q < p.qty - p.picked) await act('w_pick_back', { p: p.id });   // balance goes back to pending, not to Picking
+  }
+  toast(n + ' line(s) picked'); show(tab);
+};
+const need = a => a.reduce((n, x) => n + +x.o.need, 0), got = a => a.reduce((n, x) => n + picked(x.o), 0);
+const isDone = a => a.length > 0 && a.every(x => picked(x.o) >= x.o.need);
+const pickers = a => [...new Set(a.flatMap(x => tasks(x.o.id)).filter(p => p.picker).map(p => uname(p.picker)))].join(', ');
+const isManual = L => L.mode === 'manual';
+window.plPrint = id => {
+  const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print', 1);
+  const L = lists.find(x => x.id === id) || {}, a = listOrders(id);
+  const cols = ['#', 'SO no', 'Item', 'Material no', 'Description', 'Location', 'Order qty', 'Picked', '✔'];
+  const body = a.map(({ o }, i) => {
+    const x = info(o), loc = x.locs || [...new Set(tasks(o.id).map(p => p.rack).filter(Boolean))].join(', ');
+    return `<tr>${[i + 1, esc(o.so_no), esc(o.item_no), esc(x.mat), esc(x.descr), `<b>${esc(loc)}</b>`, o.need, picked(o) || '', '<span class="box"></span>'].map(v => `<td>${v}</td>`).join('')}</tr>`;
+  }).join('');
+  w.document.write(`<meta charset="utf-8"><title>${plNo(id)}</title><style>
+@page{margin:10mm}body{font:12px Arial;color:#111;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.hd{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #1f4e8c;padding-bottom:8px}
+h1{margin:0;font-size:22px;color:#1f4e8c}.no{font-size:24px;font-weight:700}
+.meta{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}.meta div{border:1px solid #9fb4cf;border-radius:4px;padding:6px 8px}
+.meta small{display:block;color:#666;text-transform:uppercase;font-size:9px}.meta b{font-size:14px}
+table{border-collapse:collapse;width:100%}th{background:#1f4e8c;color:#fff;text-align:left}td,th{border:1px solid #9fb4cf;padding:6px}
+tbody tr:nth-child(even){background:#eef3fa}tfoot td{font-weight:700}.box{display:inline-block;width:13px;height:13px;border:1.5px solid #111}
+.sg{display:flex;justify-content:space-between;margin-top:45px}.sg span{border-top:1px solid #111;width:28%;text-align:center;padding-top:5px}
+</style><div class="hd"><h1>NIRAX EWMS — PICK LIST</h1><span class="no">${plNo(id)}</span></div>
+<div class="meta"><div><small>Picker name</small><b>${pickers(a) || '________________'}</b></div><div><small>Picking type</small><b>${isManual(L) ? 'Manual' : 'Online'}</b></div>
+<div><small>Date</small><b>${new Date(L.created_at || Date.now()).toLocaleDateString('en-IN')}</b></div><div><small>Lines / Total qty</small><b>${a.length} / ${need(a)}</b></div></div>
+<table><thead><tr>${cols.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody><tfoot><tr><td colspan="6">Total</td><td>${need(a)}</td><td>${got(a) || ''}</td><td></td></tr></tfoot></table>
+<div class="sg"><span>Picker sign</span><span>Checked by</span><span>Supervisor</span></div>`);
+  w.document.close(); w.print();
+};
+
+/* ---- row actions ---- */
+window.plView = (id, edit) => { view = view === id && editing === !!edit ? null : id; editing = !!edit; sel.clear(); show(tab); };
+window.plListRemark = async (id, v) => { if (ok(await db.from('pick_lists').update({ remark: v }).eq('id', id))) { await fetchAll(true); show(tab); } };
+window.plMode = async (id, mode) => {
+  if (!ok(await db.from('pick_lists').update({ mode }).eq('id', id))) return;
+  view = id; editing = false; await fetchAll(true); show(tab);
+};
+window.plAdd = async (list_id, so_id) => { if (ok(await db.from('pick_list_lines').insert({ list_id, so_id: +so_id }))) { await fetchAll(true); show(tab); } };
+window.plRackSet = (so_id, v) => { rackSel[so_id] = v; show(tab); };
+const rackBal = o => {
+  const m = {};
+  D.stock.filter(s => s.so_no === o.so_no && s.item_no === o.item_no && s.bal > 0 && s.rack).forEach(s => m[s.rack] = (m[s.rack] || 0) + s.bal);
+  return m;
+};
+/* manual pick of one line: stock is deducted from the chosen location */
+window.plPickOne = async so_id => {
+  const o = D.so.find(v => v.id === so_id), x = o && info(o); if (!x || !x.p) return;
+  const p = x.p, rack = rackSel[so_id] || '', q = +$('plq' + so_id).value;
+  const max = Math.min(p.qty - p.picked, x.avail, rack ? rackBal(o)[rack] || 0 : x.avail);
+  if (!(q > 0) || q > max) return toast(`Enter a qty between 1 and ${max}`, 1);
+  if (!confirm(`Pick ${q} qty from ${rack || 'auto location'}? Stock will be deducted.`)) return;
+  if ((!p.approved || p.picker !== D.me.id) && await act('w_assign', { p: p.id, p_user: D.me.id }) === null) return;
+  if (!await pickFrom(p, q, rack)) return;
+  if (q < p.qty - p.picked) await act('w_pick_back', { p: p.id });
+  delete rackSel[so_id]; toast(q + ' qty picked'); show(tab);
+};
+
+function detail(L) {
+  const a = listOrders(L.id), done = isDone(a), manual = isManual(L);
+  const free = D.so.filter(o => !listed(o.id) && picked(o) < o.need);
+  const users = D.users.filter(u => u.role !== 'pending');
+  const head = ['SO', 'Item', 'Material no', 'Description', 'Order qty', 'Picked', 'Available', 'Location', 'Remark', 'Action'];
+  const body = a.map(({ o, l }) => {
+    const x = info(o), p = x.p, left = p ? p.qty - p.picked : 0, racks = rackBal(o), rack = racks[rackSel[o.id]] ? rackSel[o.id] : (rackSel[o.id] = '');
+    const max = Math.min(left, x.avail, rack ? racks[rack] : x.avail);
+    let act = picked(o) >= o.need ? badge('Picked') : !p || x.avail <= 0 ? badge('No stock') : '';
+    if (manual && p && x.avail > 0) act = `<input type="checkbox" title="Select for bulk manual pick" ${sel.has(o.id) ? 'checked' : ''} onchange="plTick(${o.id},this.checked)">
+      <select onchange="plRackSet(${o.id},this.value)"><option value="">Auto location</option>${Object.entries(racks).map(([r, n]) => `<option value="${esc(r)}" ${r === rack ? 'selected' : ''}>${esc(r)} (${n})</option>`).join('')}</select>
+      <input id="plq${o.id}" type="number" min="1" max="${max}" value="${max}" style="width:70px"> <button class="sm primary" onclick="plPickOne(${o.id})">➖ Pick</button>`;
+    if (!picked(o)) act += ` <button class="sm danger" onclick="plRemove(${o.id})">✖ Remove</button>`;
+    else if (manual) act += tasks(o.id).filter(t => t.picked > 0 && !t.packed).map(t => ` <button class="sm danger" title="Needs approval" onclick="pickReverse(${t.id})">🗑 Delete pick (${t.picked})</button>`).join('');
+    return [esc(o.so_no), esc(o.item_no), esc(x.mat), esc(x.descr), o.need, picked(o), x.avail, esc(x.locs),
+      `<input value="${esc(l.remark || '')}" onchange="plRemark(${o.id},this.value)">`, act];
+  });
+  return panel(`${plNo(L.id)} — ${editing ? 'Edit' : 'View'} ${badge(manual ? 'Manual' : 'Online')} <button class="sm" onclick="plView(${L.id},${editing})">✖ Close</button>`,
+    table(head, body) + `<div class="btns">${manual && !done ? `<button class="primary" onclick="plPick(${L.id})">Manual pick ticked</button><button onclick="plMode(${L.id},'online')">Switch to online</button>` : ''}
+    ${editing && !done ? `<select onchange="plAssign(${L.id},this.value)"><option value="" selected disabled>Assign to picker (online)</option>${users.map(u => `<option value="${u.id}">${esc(u.uid)}</option>`).join('')}</select>
+    <select onchange="plAdd(${L.id},this.value)"><option value="" selected disabled>Add SO line (${free.length})</option>${free.map(o => `<option value="${o.id}">${esc(o.so_no)} / ${esc(o.item_no)} — ${o.need}</option>`).join('')}</select>` : ''}
+    <button onclick="plPrint(${L.id})">🖨 Print</button></div>`);
+}
+
+/* ---- tabs + date-wise report ---- */
+const PL_TABS = [['manual', 'Manual open picking'], ['online', 'Online open picking'], ['history', 'All picking history']];
+const tabOk = k => !(window.umHidden && window.umHidden('Pick List:' + PL_TABS.find(x => x[0] === k)[1]));
+const ymd = t => t ? new Date(t).toLocaleDateString('en-CA') : '';
+const inDate = d => (!dFrom && !dTo) || (!!d && (!dFrom || d >= dFrom) && (!dTo || d <= dTo));
+const inTab = (x, k) => k === 'history' || (!isDone(x.a) && isManual(x.L) === (k === 'manual'));
+const allLists = () => lists.map(L => ({ L, a: listOrders(L.id) })).filter(x => inDate(ymd(x.L.created_at)));
+window.plTab = k => { plt = k; view = null; sel.clear(); show(tab); };
+window.plDate = (k, v) => { if (k === 'from') dFrom = v; else dTo = v; show(tab); };
+window.plDateClear = () => { dFrom = dTo = ''; show(tab); };
+window.plReport = () => {
+  const head = ['Pick list', 'Date', 'Type', 'Status', 'SO', 'Item', 'Material no', 'Description', 'Order qty', 'Picked', 'Pending', 'Picker', 'Location', 'Remark'];
+  const body = allLists().filter(x => inTab(x, plt)).flatMap(({ L, a }) => a.map(({ o, l }) => {
+    const x = info(o);
+    return [plNo(L.id), ymd(L.created_at), isManual(L) ? 'Manual' : 'Online', isDone(a) ? 'Completed' : 'Open', o.so_no, o.item_no, x.mat, x.descr,
+      +o.need, picked(o), Math.max(0, o.need - picked(o)), pickers([{ o }]), x.locs, l.remark || ''];
+  }));
+  const log = D.log.filter(x => String(x.action).toUpperCase() === 'PICKED' && inDate(x.d))
+    .map(x => [x.d, x.at ? new Date(x.at).toLocaleTimeString('en-IN') : '', x.so_no, x.item_no, x.qty, x.rack, x.uid]);
+  if (!body.length && !log.length) return toast('No data for these dates', 1);
+  save({ 'Pick lists': [head, ...body], 'Picked log': [['Pick date', 'Time', 'SO', 'Item', 'Qty', 'Rack', 'User'], ...log] },
+    'pick_report_' + plt + '_' + (dFrom || 'start') + '_' + (dTo || ymd(Date.now())));
+};
+
+function screen() {
+  if (err) return panel(T, `<p class="hint">Run pick_list.sql in Supabase. (${esc(err)})</p>`);
+  const free = D.so.filter(o => !listed(o.id) && picked(o) < o.need);
+  const all = lists.map(L => ({ L, a: listOrders(L.id) }));
+  const pend = all.filter(x => !isDone(x.a)), rec = all.filter(x => isDone(x.a));
+  const manual = pend.filter(x => isManual(x.L)).length;
+  const HEADL = ['Pick list', 'Date', 'SO no', 'Lines', 'Picked', 'Type', 'Status', 'Picker', 'Remark', 'Action'];
+  const row = ({ L, a }) => [`<b>${plNo(L.id)}</b>`, L.created_at ? new Date(L.created_at).toLocaleString('sv-SE').slice(0, 16) : '—', esc([...new Set(a.map(x => x.o.so_no))].join(', ')), a.length, prog(got(a), need(a)),
+    badge(isManual(L) ? 'Manual' : 'Online'), badge(isDone(a) ? 'Picked' : 'Pending'), pickers(a) || '—', `<input value="${esc(L.remark || '')}" placeholder="Remark" onchange="plListRemark(${L.id},this.value)">`,
+    `<button class="sm" onclick="plView(${L.id})">👁 View</button> <button class="sm" onclick="plView(${L.id},true)">✏ Edit</button>
+     ${isDone(a) ? '' : `<button class="sm primary" onclick="plMode(${L.id},'manual')">✋ Manual pick</button>`} <button class="sm" onclick="plPrint(${L.id})">🖨 Print</button>
+     ${got(a) ? '' : `<button class="sm danger" onclick="plDelete(${L.id})">🗑 Delete</button>`}`];
+  const cur = lists.find(L => L.id === view);
+  const tabs = PL_TABS.filter(([k]) => tabOk(k));
+  if (!tabs.some(([k]) => k === plt)) plt = tabs.length ? tabs[0][0] : '';
+  const shown = allLists().filter(x => plt && inTab(x, plt)), title = (PL_TABS.find(x => x[0] === plt) || [])[1];
+  const bar = `<div class="btns" style="margin:0 0 8px">${PL_TABS.map(([k, n]) => `<button class="${k === plt ? 'primary' : ''}" onclick="plTab('${k}')">${n} (${allLists().filter(x => inTab(x, k)).length})</button>`).join('')}</div>
+    <div class="ib">From <input id="plfrom" type="date" value="${dFrom}" onchange="plDate('from',this.value)"> To <input id="plto" type="date" value="${dTo}" onchange="plDate('to',this.value)">
+    <button onclick="plDateClear()">Clear dates</button> <button class="primary" onclick="plReport()">📊 Date report (Excel)</button></div>`;
+  return panel('Picking summary', `<div class="pst"><div><small>Pending lists</small><b>${pend.length}</b></div><div><small>Manual picking</small><b>${manual}</b></div><div><small>Online picking</small><b>${pend.length - manual}</b></div><div><small>Completed</small><b>${rec.length}</b></div></div>`)
+    + panel('Pick lists', bar)
+    + (cur ? detail(cur) : '')
+    + (plt ? panel(`${title} (${shown.length})`, table(HEADL, shown.map(row))) : '')
+    + (free.length ? panel(`SO lines without pick list (${free.length})`, table(['✔', 'SO', 'Item', 'Order qty'], free.map(o => [`<input type="checkbox" ${sel.has(o.id) ? 'checked' : ''} onchange="plTick(${o.id},this.checked)">`, esc(o.so_no), esc(o.item_no), o.need]))
+      + `<div class="btns"><button class="primary" onclick="plMake()">Make pick list from ticked</button></div>`) : '');
+}
+
+const oExcel = excel;
+excel = async (input, fn) => {
+  if (fn !== 'w_upload') return oExcel(input, fn);
+  await fetchAll(true);
+  const before = new Set(D.so.map(o => o.id));
+  await oExcel(input, fn);
+  const made = D.so.filter(o => !before.has(o.id));
+  if (made.length && !err) await makeLists(made.map(o => o.id), 0);
+};
+let syncTO;
+const sync = () => { clearTimeout(syncTO); syncTO = setTimeout(() => { if (D && D.me) fetchAll(true); }, 400); };
+db.channel('pick-list-live')
+  .on('postgres_changes', { event: '*', schema: 'public', table: 'pick_lists' }, sync)
+  .on('postgres_changes', { event: '*', schema: 'public', table: 'pick_list_lines' }, sync)
+  .subscribe();
+
+const oShow = show;
+show = t => {
+  oShow(t); if (!D || !D.me) return;
+  const m = PT || $('main'), title = m.querySelector('.ptitle');
+  if (tab === T) m.innerHTML = (title ? title.outerHTML : '') + screen();
+  if (tab === 'Sales Order') { const old = m.querySelector('#so'); if (old) { old.parentElement.outerHTML = punchHtml(); } }
+  if (!PT && (tab === T || tab === 'Sales Order')) fetchAll();
+};
+})();

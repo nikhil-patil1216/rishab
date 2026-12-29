@@ -1,0 +1,55 @@
+/* NIRAX EWMS — sales module */
+function soStatus(o) {
+  const ps = D.picks.filter(p => p.so_id === o.id), got = ps.reduce((a, p) => a + p.qty, 0);
+  const s = [...new Set(ps.map(state))].join(', ');
+  return !got ? 'No stock' : got < o.need ? `${s} (${o.need - got} short)` : s;
+}
+
+function soStock(o) {
+  const picked = D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0);
+  const rows = D.stock.filter(s => s.so_no === o.so_no && s.item_no === o.item_no && s.bal > 0);
+  const racked = rows.filter(s => s.rack).reduce((a, s) => a + s.bal, 0), bal = rows.reduce((a, s) => a + s.bal, 0);
+  const pend = Math.max(0, o.need - picked), canPick = Math.min(pend, bal);
+  return { picked, rows, racked, inPut: bal - racked, bal, pend, canPick, short: pend - canPick };
+}
+
+function soStockCell(o) {
+  const x = soStock(o);
+  if (!x.pend) return '<span class="badge b-green">Fully picked</span>';
+  const c = !x.short ? 'green' : x.canPick ? 'amber' : 'red';
+  return `<span class="badge b-${c}">${x.canPick} of ${x.pend} available${x.short ? `, ${x.short} short` : ''}</span>`;
+}
+
+function soView(id) {
+  const o = D.so.find(v => v.id === id); if (!o) return;
+  const x = soStock(o), tasks = D.picks.filter(p => p.so_id === o.id);
+  const line = (a, b) => `<tr><td style="text-align:left;width:auto">${a}</td><td><b>${b}</b></td></tr>`;
+  const w = overlay(`<div style="background:#fff;color:#1b2a3d;border-radius:6px;padding:14px;width:460px;max-width:100%;max-height:90vh;overflow:auto">
+    <h3 style="margin:0 0 8px">SO ${esc(o.so_no)} / ${esc(o.item_no)}</h3>
+    <table><tbody>${line('Order qty', o.need)}${line('Already picked', x.picked)}${line('Pending', x.pend)}
+      ${line('Stock in racks', x.racked)}${line('Stock in putaway area', x.inPut)}
+      ${line('Picking possible', x.canPick)}${line('Short', x.short)}
+      ${line('Qty in pick tasks', tasks.reduce((a, p) => a + p.qty, 0))}</tbody></table>
+    <p class="hint">Rack wise stock: ${x.rows.length ? x.rows.map(s => `${s.rack ? esc(s.rack) : 'Putaway area'} = ${s.bal}`).join(', ') : 'No stock'}</p>
+    <p class="hint">Pick tasks: ${tasks.length ? tasks.map(p => `${p.picker ? uname(p.picker) : 'unassigned'} ${p.picked}/${p.qty} (${state(p)})`).join(', ') : 'None'}</p>
+    <button class="primary">Close</button></div>`);
+  w.querySelector('button').onclick = () => w.remove();
+}
+
+function screenSalesOrder(m, pend) {
+    const rows = D.so.filter(o => !soQ || [o.so_no, o.item_no, o.d].join(' ').toUpperCase().includes(soQ.trim().toUpperCase()));
+    m.innerHTML = panel('SO upload / entry', `
+      <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_upload')"></label>
+        <button onclick="save({Data:[['SO','Item','Virtual qty'],['SO001','ITEM-01','10']]},'so_format')">⬇ Format</button></div>
+      <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
+      + panel(`Order status (${rows.length})`, `
+        <input id="sosq" class="search" placeholder="🔍 Search SO / item" value="${esc(soQ)}" oninput="setQ(this,'so')">
+        ${table(['SO/Item', 'Virtual qty', 'Picked qty', 'Stock', 'Status', 'Date', 'View', 'Del'],
+          rows.map(o => [key(o), o.need, prog(D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), o.need), soStockCell(o), badge(soStatus(o)), o.d, `<button class="sm" onclick="soView(${o.id})">View</button>`, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
+  }
+
+async function soAdd() {
+  if (!$('so').value.trim() || !$('it').value.trim()) return toast('Enter SO no and Item no', 1);
+  const c = await act('w_upload_c', { p: [{ so: $('so').value.trim(), item: $('it').value.trim(), qty: +$('q').value || 0 }] });
+  if (c !== null) c > 0 ? toast(c + ' SO line saved') : toast('Not saved — check the qty or a duplicate entry', 1);
+}
