@@ -2,27 +2,40 @@
 (() => {
 const on = f => `[onclick^="${f}("]`;
 // [label, selectors, grant?]  grant = permission app.js already checks (saved in perms); others can be switched off per user
+const oc = (f, end) => `[onclick^="${f}("][onclick$="${end}"]`;
+const scanBtn = ['Camera scan', on('scan')];
+const entry = [['Add row', on('addRow')], ['Save entry', on('saveSheet')], ['AI upload (all fields)', on('aiAll')], ['Photo per box (AI)', on('aiField')],
+  ['Inbound by SO / Item', `label:has(input[onchange^="setMode("][onchange$="'so')"])`], ['Inbound by Material', `label:has(input[onchange^="setMode("][onchange$="'mat')"])`], scanBtn];
 const BTN = {
   'Home': [['Export table', on('tExport')]],
-  'Inbound': [['Add row', on('addRow')], ['Save entry', on('saveSheet')], ['AI photo upload', `${on('aiAll')},${on('aiField')}`], ['Excel upload', 'label:has(input[onchange*="w_receive"]),input[onchange*="w_receive"]'], ['Format download', on('fmtInbound')], ['Direct putaway', 'label:has(input[onchange^="setDirect"])']],
-  'Putaway': [['Putaway', on('pwSubmit')], ['Add racks', on('rackAdd')], ['Reverse putaway', on('putRev')], ['Delete', '', 1]],
-  'Stock': [['Add', '', 1], ['Edit', '', 1], ['Delete', '', 1], ['Excel download', on('stockExcel')], ['Print QR labels', on('printStock')], ['Print rack labels', on('printRacks')]],
-  'Sales Order': [['Excel upload', 'label:has(input[onchange*="w_upload"]),input[onchange*="w_upload"]'], ['Format download', '[onclick*="so_format"]'], ['Save SO', `${on('soAdd')},${on('plPunch')},${on('plRow')}`], ['View', on('soView')], ['Delete', '', 1]],
-  'Assign': [['Assign picker', 'select[onchange*="w_assign"]'], ['Unassign', on('pickBack')], ['Merge & assign', on('mergeAssign')], ['Print pick list', `${on('printSel')},${on('printPick')}`], ['Delete', '', 1]],
-  'Picking': [['Open pick window', `${on('openPick')},${on('openMine')}`], ['Submit picking', `${on('pickSubmit')},${on('pickAll')},${on('pickLoc')}`], ['Print pick list', on('printPick')], ['Putaway-area approval', on('putAsk')], ['Back', '', 1], ['Reverse', '', 1], ['Delete', '', 1]],
-  'Pick List': [['Manual open picking', `[onclick="plTab('manual')"]`], ['Online open picking', `[onclick="plTab('online')"]`], ['All picking history', `[onclick="plTab('history')"]`],
-    ['View', 'td [onclick^="plView("]:not([onclick*="true"]):not([onclick*="false"])'], ['Edit', 'td [onclick^="plView("][onclick$="true)"]'],
-    ['Manual pick', `[onclick^="plMode("][onclick$="'manual')"]`], ['Switch to online', `[onclick^="plMode("][onclick$="'online')"]`],
-    ['Pick (single line)', `${on('plPickOne')},select[onchange^="plRackSet("],input[id^="plq"]`], ['Manual pick ticked', `${on('plPick')},input[title="Select for bulk manual pick"]`],
+  'Inbound': [...entry, ['Direct putaway', 'label:has(input[onchange^="setDirect"])']],
+  'Putaway': [['Putaway', on('pwSubmit')], ['Reverse putaway', on('putRev')], scanBtn, ['Delete', '', 1]],
+  'Stock': [['Add', '', 1], ...entry, ['Excel upload', 'label:has(input[onchange*="w_receive"])'], ['Format download', on('fmtInbound')],
+    ['Edit', '', 1], ['Delete', '', 1], ['Excel download', on('stockExcel')], ['Print QR labels', on('printStock')]],
+  'Sales Order': [['Excel upload', 'label:has(input[onchange*="w_upload"])'], ['Format download', '[onclick*="so_format"]'], ['Add row', on('plRow')], ['Save SO + pick list', on('plPunch')],
+    ['Show lines', 'button[data-k]'], ['View', on('soView')], ['Open pick list', on('plOpen')], ['Delete', '', 1]],
+  'Assign': [['Assign picker (per line)', 'select[onchange*="w_assign"]'], ['Unassign', on('pickBack')], ['Tick SO', 'input.sosel'], ['Select all', oc('selAll', 'true)')], ['Clear selection', oc('selAll', 'false)')],
+    ['Choose picker (merge)', 'select[onchange^="ASG"]'], ['Merge & assign', on('mergeAssign')], ['Print pick list', on('printSel')], ['Delete', '', 1]],
+  'Picking': [['Open SO pick window', on('openPick')], ['Open merged picking', on('openMine')], ['Submit picking (all)', on('pickAll')], ['Pick (single location)', `${on('pickLoc')},${on('pickSubmit')}`],
+    scanBtn, ['Print pick list', on('printPick')], ['Putaway-area approval', on('putAsk')], ['Back', '', 1], ['Reverse', '', 1], ['Delete', '', 1]],
+  'Pick List': [['Manual open picking', `[onclick="plTab('manual')"]`], ['Online open picking', `[onclick="plTab('online')"]`], ['All picking history', `[onclick="plTab('history')"]`], ['SO lines without pick list', `[onclick="plTab('free')"]`],
+    ['View', 'td [onclick^="plView("]:not([onclick*="true"])'], ['Edit', 'td [onclick^="plView("][onclick$="true)"]'],
+    ['Manual pick', oc('plMode', "'manual')")], ['Switch to online', oc('plMode', "'online')")],
+    ['Tick line', 'input[title="Select for bulk manual pick"]'], ['Manual pick ticked', on('plPick')], ['Select location', 'select[onchange^="plRackSet("]'], ['Pick (single line)', `${on('plPickOne')},input[id^="plq"]`],
     ['Assign picker', 'select[onchange^="plAssign("]'], ['Add SO line', 'select[onchange^="plAdd("]'], ['Make pick list', on('plMake')],
+    ['List remark', 'input[onchange^="plListRemark("]'], ['Line remark', 'input[onchange^="plRemark("]'],
     ['Remove line', on('plRemove')], ['Delete pick (reverse)', on('pickReverse')], ['Delete pick list', on('plDelete')],
-    ['Print', on('plPrint')], ['Date report (Excel)', on('plReport')], ['Export table', on('tExport')]],
+    ['Print', on('plPrint')], ['Date filter', '#plfrom,#plto,' + on('plDateClear')], ['Date report (Excel)', on('plReport')]],
   'Packing': [['Packed', on('packIt')], ['Delete', '', 1]],
-  'Production': [['Save material', on('prodIn')], ['Give back', on('prodOut')]],
-  'Approvals': [['Approve / Reject', `${on('decide')},${on('mpDecide')},${on('mpDelDecide')}`]],
+  'Production': [['Save material', on('prodIn')], ['Give back', on('prodOut')], scanBtn],
+  'Approvals': [['Approve', oc('decide', 'true)')], ['Reject', oc('decide', 'false)')]],
   'Recycle Bin': [['Restore', on('restoreBin')]],
-  'Reports': [['Excel download', '[onclick*="\'report\'"]'], ['Full backup', on('backup')]]
+  'Reports': [['Report type', '#ty'], ['Excel download', '[onclick*="\'report\'"]'], ['Full backup', on('backup')]]
 };
+/* earlier combined switches -> the separate ones, so buttons that were off stay off */
+const OLD = { 'Inbound:AI photo upload': ['Inbound:AI upload (all fields)', 'Inbound:Photo per box (AI)'], 'Sales Order:Save SO': ['Sales Order:Add row', 'Sales Order:Save SO + pick list'],
+  'Picking:Open pick window': ['Picking:Open SO pick window', 'Picking:Open merged picking'], 'Picking:Submit picking': ['Picking:Submit picking (all)', 'Picking:Pick (single location)'],
+  'Approvals:Approve / Reject': ['Approvals:Approve', 'Approvals:Reject'] };
 Object.keys(BTN).forEach(m => { if (m !== 'Home' && !BTN[m].some(b => b[0] === 'Export table')) BTN[m].push(['Export table', on('tExport')]); });
 const GROUPS = [['System', ['Home', 'Reports', 'Recycle Bin', 'Approvals']], ['Inbound', ['Inbound', 'Putaway', 'Stock']], ['Outbound', ['Sales Order', 'Pick List', 'Assign', 'Picking', 'Packing']], ['Production', ['Production']]];
 const ROLE = { superadmin: 'Super Admin', admin: 'Admin', store: 'Store', sales: 'Sales', picker: 'Picker', packer: 'Packer', pending: 'Pending' };
@@ -45,7 +58,7 @@ async function fetchProf(force) {
   last = Date.now();
   const r = await db.from('user_profile').select('*');
   err = r.error ? r.error.message : '';
-  if (!r.error) prof = Object.fromEntries(r.data.map(x => [x.id, x]));
+  if (!r.error) prof = Object.fromEntries(r.data.map(x => [x.id, { ...x, hidden: (x.hidden || []).flatMap(k => OLD[k] || k) }]));
   applyHidden(); if (tab === 'Users') draw(); else if (tab === 'Pick List') softPaint();
 }
 
@@ -88,10 +101,10 @@ window.umEdit = id => {
     <div class="um-sec">Module visibility (which screens the user sees)</div>
     <label class="um-all"><input type="checkbox" onchange="umAll('.um-mod',this.checked)"> ALL MODULES</label>
     ${GROUPS.map(([g, list]) => `<div class="um-grp">${g}</div><div class="um-grid">${list.map(t => t === 'Home' ? '<label class="um-box"><input type="checkbox" checked disabled> <span>Home (always)</span></label>' : box('um-mod', t, t, ps.includes(t))).join('')}</div>`).join('')}
-    <div class="um-sec">Button access (which buttons the user can click)</div>
+    <div class="um-sec">Button access (every button of every module — tick the module above too)</div>
     <input class="um-search" placeholder="🔍 Search button — delete, upload, approve…" oninput="umFind(this.value)">
     <label class="um-all"><input type="checkbox" onchange="umAll('.um-btn',this.checked);umAll('.um-gchk',this.checked)"> ALL BUTTONS</label>
-    ${Object.entries(BTN).map(([m, a]) => `<div class="um-set" data-m="${m}"><label class="um-grp"><input type="checkbox" class="um-gchk" onchange="this.closest('.um-set').querySelectorAll('.um-btn').forEach(x=>x.checked=this.checked)"> ${m === 'Home' ? 'Home / Dashboard' : m}</label><div class="um-grid">${a.map(([l, , grant]) => box('um-btn', m + ':' + l, l, grant ? ps.includes(m + ':' + l) : !h.includes(m + ':' + l))).join('')}</div></div>`).join('')}
+    ${Object.entries(BTN).map(([m, a]) => `<div class="um-set" data-m="${m}"><label class="um-grp"><input type="checkbox" class="um-gchk" onchange="this.closest('.um-set').querySelectorAll('.um-btn').forEach(x=>x.checked=this.checked)"> ${m === 'Home' ? 'Home / Dashboard' : m}</label><div class="um-grid">${a.map(([l, , grant]) => box('um-btn', m + ':' + l, l === 'Print pick list' ? 'Print picking slip' : l, grant ? ps.includes(m + ':' + l) : !h.includes(m + ':' + l))).join('')}</div></div>`).join('')}
   </div>
   <div class="um-foot"><button onclick="umClose()">Cancel</button><button class="primary" id="um-save" onclick="umSave('${id || ''}')">💾 Save</button></div></div></div>`);
 };

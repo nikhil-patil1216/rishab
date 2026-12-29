@@ -36,16 +36,48 @@ function soView(id) {
   w.querySelector('button').onclick = () => w.remove();
 }
 
+let soOpen = null;   // pick list (or SO without list) whose lines are on screen
+function soGroup(k) { soOpen = k; show(tab); }
+
+const soPicked = o => D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0);
+
+function soGroups() {
+  const g = new Map();
+  [...D.so].forEach(o => {
+    const id = window.plOf ? plOf(o.id) : null, k = id ? 'L' + id : 'S' + o.so_no;
+    if (!g.has(k)) g.set(k, { k, id, rows: [] });
+    g.get(k).rows.push(o);
+  });
+  return [...g.values()].sort((a, b) => (b.id || Infinity) - (a.id || Infinity) || 0);
+}
+
+const soNos = g => [...new Set(g.rows.map(o => o.so_no))].join(', ');
+const soName = g => g.id ? 'PL-' + String(g.id).padStart(2, '0') : 'No pick list';
+
+function soGroupRow(g) {
+  const need = g.rows.reduce((a, o) => a + +o.need, 0), got = g.rows.reduce((a, o) => a + soPicked(o), 0);
+  const x = g.rows.map(soStock), pend = x.reduce((a, v) => a + v.pend, 0), can_ = x.reduce((a, v) => a + v.canPick, 0);
+  const stock = !pend ? '<span class="badge b-green">Fully picked</span>'
+    : `<span class="badge b-${can_ === pend ? 'green' : can_ ? 'amber' : 'red'}">${can_} of ${pend} available</span>`;
+  const open = g.id && can('Pick List') && !(window.umHidden && umHidden('Pick List:View'));
+  return [`<b>${soName(g)}</b>`, esc(soNos(g)), g.rows.length, need, prog(got, need), stock,
+    badge(!pend ? 'Picked' : got ? 'Partly picked — pending' : 'Pending'), g.rows[0].d,
+    `<button class="sm" data-k="${esc(g.k)}" onclick="soGroup(this.dataset.k)">📄 Lines</button>${open ? ` <button class="sm primary" onclick="plOpen(${g.id})">Open pick list</button>` : ''}`];
+}
+
 function screenSalesOrder(m, pend) {
-    const rows = D.so.filter(o => !soQ || [o.so_no, o.item_no, o.d].join(' ').toUpperCase().includes(soQ.trim().toUpperCase()));
+    const q = soQ.trim().toUpperCase(), all = soGroups(), cur = all.find(g => g.k === soOpen);
+    const groups = all.filter(g => !q || [soName(g), ...g.rows.flatMap(o => [o.so_no, o.item_no, o.d])].join(' ').toUpperCase().includes(q));
+    const lines = () => panel(`${soName(cur)} — SO ${esc(soNos(cur))} (${cur.rows.length} lines) <button class="sm" onclick="soGroup(null)">← Back</button>`,
+      table(['SO/Item', 'Virtual qty', 'Picked qty', 'Stock', 'Status', 'Date', 'View', 'Del'],
+        cur.rows.map(o => [key(o), o.need, prog(soPicked(o), o.need), soStockCell(o), badge(soStatus(o)), o.d, `<button class="sm" onclick="soView(${o.id})">View</button>`, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)])));
     m.innerHTML = panel('SO upload / entry', `
       <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_upload')"></label>
         <button onclick="save({Data:[['SO','Item','Virtual qty'],['SO001','ITEM-01','10']]},'so_format')">⬇ Format</button></div>
       <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
-      + panel(`Order status (${rows.length})`, `
-        <input id="sosq" class="search" placeholder="🔍 Search SO / item" value="${esc(soQ)}" oninput="setQ(this,'so')">
-        ${table(['SO/Item', 'Virtual qty', 'Picked qty', 'Stock', 'Status', 'Date', 'View', 'Del'],
-          rows.map(o => [key(o), o.need, prog(D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0), o.need), soStockCell(o), badge(soStatus(o)), o.d, `<button class="sm" onclick="soView(${o.id})">View</button>`, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)]))}`);
+      + (cur ? lines() : panel(`Orders by pick list (${groups.length})`, `
+        <input id="sosq" class="search" placeholder="🔍 Search pick list / SO / item" value="${esc(soQ)}" oninput="setQ(this,'so')">
+        ${table(['Pick list', 'SO no', 'Lines', 'Qty', 'Picked', 'Stock', 'Status', 'Date', 'Action'], groups.map(soGroupRow))}`));
   }
 
 async function soAdd() {

@@ -17,6 +17,14 @@ const tasks = id => D.picks.filter(p => p.so_id === id);
 const picked = o => tasks(o.id).reduce((a, p) => a + p.picked, 0);
 const open = o => tasks(o.id).find(p => p.picked < p.qty);
 const listed = id => lines.some(l => l.so_id === id);
+window.plOf = id => (lines.find(l => l.so_id === id) || {}).list_id;
+window.plOpen = id => { view = id; editing = false; sel.clear(); show(T); };
+window.plBack = () => { view = null; editing = false; sel.clear(); show(tab); };
+document.head.insertAdjacentHTML('beforeend', `<style>
+.pltabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.pltabs button{margin:0;padding:10px 16px}
+.plhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}.plhead h3{margin:0;font-size:22px;color:var(--pri)}
+.plact{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:190px}.plact select{max-width:170px}
+</style>`);
 
 async function fetchAll(force) {
   if (!force && Date.now() - last < 5000) return;
@@ -151,7 +159,7 @@ tbody tr:nth-child(even){background:#eef3fa}tfoot td{font-weight:700}.box{displa
 };
 
 /* ---- row actions ---- */
-window.plView = (id, edit) => { view = view === id && editing === !!edit ? null : id; editing = !!edit; sel.clear(); show(tab); };
+window.plView = (id, edit) => { view = id; editing = !!edit; sel.clear(); show(tab); };
 window.plListRemark = async (id, v) => { if (ok(await db.from('pick_lists').update({ remark: v }).eq('id', id))) { await fetchAll(true); show(tab); } };
 window.plMode = async (id, mode) => {
   if (!ok(await db.from('pick_lists').update({ mode }).eq('id', id))) return;
@@ -181,7 +189,7 @@ function detail(L) {
   const a = listOrders(L.id), done = isDone(a), manual = isManual(L);
   const free = D.so.filter(o => !listed(o.id) && picked(o) < o.need);
   const users = D.users.filter(u => u.role !== 'pending');
-  const head = ['SO', 'Item', 'Material no', 'Description', 'Order qty', 'Picked', 'Available', 'Location', 'Remark', 'Action'];
+  const head = ['SO / Item', 'Material', 'Order qty', 'Picked', 'Available', 'Location', 'Remark', 'Action'];
   const body = a.map(({ o, l }) => {
     const x = info(o), p = x.p, left = p ? p.qty - p.picked : 0, racks = rackBal(o), rack = racks[rackSel[o.id]] ? rackSel[o.id] : (rackSel[o.id] = '');
     const max = Math.min(left, x.avail, rack ? racks[rack] : x.avail);
@@ -191,14 +199,18 @@ function detail(L) {
       <input id="plq${o.id}" type="number" min="1" max="${max}" value="${max}" style="width:70px"> <button class="sm primary" onclick="plPickOne(${o.id})">➖ Pick</button>`;
     if (!picked(o)) act += ` <button class="sm danger" onclick="plRemove(${o.id})">✖ Remove</button>`;
     else if (manual) act += tasks(o.id).filter(t => t.picked > 0 && !t.packed).map(t => ` <button class="sm danger" title="Needs approval" onclick="pickReverse(${t.id})">🗑 Delete pick (${t.picked})</button>`).join('');
-    return [esc(o.so_no), esc(o.item_no), esc(x.mat), esc(x.descr), o.need, picked(o), x.avail, esc(x.locs),
-      `<input value="${esc(l.remark || '')}" onchange="plRemark(${o.id},this.value)">`, act];
+    return [`<b>${esc(o.so_no)}</b> / ${esc(o.item_no)}`, `${esc(x.mat)}${x.descr ? `<br><small>${esc(x.descr)}</small>` : ''}`, o.need, picked(o), x.avail, esc(x.locs),
+      `<input value="${esc(l.remark || '')}" onchange="plRemark(${o.id},this.value)">`, `<div class="plact">${act}</div>`];
   });
-  return panel(`${plNo(L.id)} — ${editing ? 'Edit' : 'View'} ${badge(manual ? 'Manual' : 'Online')} <button class="sm" onclick="plView(${L.id},${editing})">✖ Close</button>`,
-    table(head, body) + `<div class="btns">${manual && !done ? `<button class="primary" onclick="plPick(${L.id})">Manual pick ticked</button><button onclick="plMode(${L.id},'online')">Switch to online</button>` : ''}
+  const info_ = `<div class="pst"><div><small>SO no</small><b>${esc([...new Set(a.map(x => x.o.so_no))].join(', ')) || '—'}</b></div><div><small>Lines</small><b>${a.length}</b></div><div><small>Picked / Qty</small><b>${got(a)} / ${need(a)}</b></div><div><small>Picker</small><b>${pickers(a) || '—'}</b></div></div>`;
+  const acts = `${manual && !done ? `<button class="primary" onclick="plPick(${L.id})">Manual pick ticked</button><button onclick="plMode(${L.id},'online')">Switch to online</button>` : ''}
+    ${!manual && !done ? `<button class="primary" onclick="plMode(${L.id},'manual')">✋ Manual pick</button>` : ''}
     ${editing && !done ? `<select onchange="plAssign(${L.id},this.value)"><option value="" selected disabled>Assign to picker (online)</option>${users.map(u => `<option value="${u.id}">${esc(u.uid)}</option>`).join('')}</select>
     <select onchange="plAdd(${L.id},this.value)"><option value="" selected disabled>Add SO line (${free.length})</option>${free.map(o => `<option value="${o.id}">${esc(o.so_no)} / ${esc(o.item_no)} — ${o.need}</option>`).join('')}</select>` : ''}
-    <button onclick="plPrint(${L.id})">🖨 Print</button></div>`);
+    <button onclick="plPrint(${L.id})">🖨 Print</button>`;
+  return `<div class="plhead"><button onclick="plBack()">← Back to pick lists</button><h3>${plNo(L.id)}</h3>${badge(manual ? 'Manual' : 'Online')} ${badge(done ? 'Picked' : 'Pending')}</div>`
+    + panel(editing ? 'Edit pick list' : 'Pick list details', info_ + `<div class="btns">${acts}</div>`)
+    + panel(`Lines (${a.length})`, table(head, body));
 }
 
 /* ---- tabs + date-wise report ---- */
@@ -227,29 +239,24 @@ window.plReport = () => {
 
 function screen() {
   if (err) return panel(T, `<p class="hint">Run pick_list.sql in Supabase. (${esc(err)})</p>`);
+  const cur = lists.find(L => L.id === view);
+  if (cur) return detail(cur);   // one pick list = its own screen
   const free = D.so.filter(o => !listed(o.id) && picked(o) < o.need);
-  const all = lists.map(L => ({ L, a: listOrders(L.id) }));
-  const pend = all.filter(x => !isDone(x.a)), rec = all.filter(x => isDone(x.a));
-  const manual = pend.filter(x => isManual(x.L)).length;
-  const HEADL = ['Pick list', 'Date', 'SO no', 'Lines', 'Picked', 'Type', 'Status', 'Picker', 'Remark', 'Action'];
-  const row = ({ L, a }) => [`<b>${plNo(L.id)}</b>`, L.created_at ? new Date(L.created_at).toLocaleString('sv-SE').slice(0, 16) : '—', esc([...new Set(a.map(x => x.o.so_no))].join(', ')), a.length, prog(got(a), need(a)),
+  const tabs = PL_TABS.filter(([k]) => tabOk(k));
+  if (plt !== 'free' && !tabs.some(([k]) => k === plt)) plt = tabs.length ? tabs[0][0] : 'free';
+  const bar = `<div class="pltabs">${tabs.map(([k, n]) => `<button class="${k === plt ? 'primary' : ''}" onclick="plTab('${k}')">${n} (${allLists().filter(x => inTab(x, k)).length})</button>`).join('')}<button class="${plt === 'free' ? 'primary' : ''}" onclick="plTab('free')">SO lines without pick list (${free.length})</button></div>`;
+  if (plt === 'free') return window.umHidden && umHidden('Pick List:SO lines without pick list') ? bar : bar + panel(`SO lines without pick list (${free.length})`, table(['✔', 'SO', 'Item', 'Order qty'], free.map(o => [`<input type="checkbox" ${sel.has(o.id) ? 'checked' : ''} onchange="plTick(${o.id},this.checked)">`, esc(o.so_no), esc(o.item_no), o.need]))
+    + (free.length ? `<div class="btns"><button class="primary" onclick="plMake()">Make pick list from ticked</button></div>` : ''));
+  const HEADL = ['Pick list', 'SO no', 'Picked', 'Type', 'Status', 'Picker', 'Remark', 'Action'];
+  const row = ({ L, a }) => [`<b>${plNo(L.id)}</b><br><small>${L.created_at ? new Date(L.created_at).toLocaleString('sv-SE').slice(0, 16) : '—'}</small>`, esc([...new Set(a.map(x => x.o.so_no))].join(', ')), prog(got(a), need(a)),
     badge(isManual(L) ? 'Manual' : 'Online'), badge(isDone(a) ? 'Picked' : 'Pending'), pickers(a) || '—', `<input value="${esc(L.remark || '')}" placeholder="Remark" onchange="plListRemark(${L.id},this.value)">`,
     `<button class="sm" onclick="plView(${L.id})">👁 View</button> <button class="sm" onclick="plView(${L.id},true)">✏ Edit</button>
      ${isDone(a) ? '' : `<button class="sm primary" onclick="plMode(${L.id},'manual')">✋ Manual pick</button>`} <button class="sm" onclick="plPrint(${L.id})">🖨 Print</button>
      ${got(a) ? '' : `<button class="sm danger" onclick="plDelete(${L.id})">🗑 Delete</button>`}`];
-  const cur = lists.find(L => L.id === view);
-  const tabs = PL_TABS.filter(([k]) => tabOk(k));
-  if (!tabs.some(([k]) => k === plt)) plt = tabs.length ? tabs[0][0] : '';
-  const shown = allLists().filter(x => plt && inTab(x, plt)), title = (PL_TABS.find(x => x[0] === plt) || [])[1];
-  const bar = `<div class="btns" style="margin:0 0 8px">${PL_TABS.map(([k, n]) => `<button class="${k === plt ? 'primary' : ''}" onclick="plTab('${k}')">${n} (${allLists().filter(x => inTab(x, k)).length})</button>`).join('')}</div>
-    <div class="ib">From <input id="plfrom" type="date" value="${dFrom}" onchange="plDate('from',this.value)"> To <input id="plto" type="date" value="${dTo}" onchange="plDate('to',this.value)">
-    <button onclick="plDateClear()">Clear dates</button> <button class="primary" onclick="plReport()">📊 Date report (Excel)</button></div>`;
-  return panel('Picking summary', `<div class="pst"><div><small>Pending lists</small><b>${pend.length}</b></div><div><small>Manual picking</small><b>${manual}</b></div><div><small>Online picking</small><b>${pend.length - manual}</b></div><div><small>Completed</small><b>${rec.length}</b></div></div>`)
-    + panel('Pick lists', bar)
-    + (cur ? detail(cur) : '')
-    + (plt ? panel(`${title} (${shown.length})`, table(HEADL, shown.map(row))) : '')
-    + (free.length ? panel(`SO lines without pick list (${free.length})`, table(['✔', 'SO', 'Item', 'Order qty'], free.map(o => [`<input type="checkbox" ${sel.has(o.id) ? 'checked' : ''} onchange="plTick(${o.id},this.checked)">`, esc(o.so_no), esc(o.item_no), o.need]))
-      + `<div class="btns"><button class="primary" onclick="plMake()">Make pick list from ticked</button></div>`) : '');
+  const shown = allLists().filter(x => inTab(x, plt)), title = PL_TABS.find(x => x[0] === plt)[1];
+  const dates = `<div class="ib" style="margin-bottom:8px">From <input id="plfrom" type="date" value="${dFrom}" onchange="plDate('from',this.value)"> To <input id="plto" type="date" value="${dTo}" onchange="plDate('to',this.value)">
+    <button onclick="plDateClear()">Clear dates</button> <button onclick="plReport()">📊 Date report (Excel)</button></div>`;
+  return bar + panel(`${title} (${shown.length})`, dates + table(HEADL, shown.map(row)));
 }
 
 const oExcel = excel;
