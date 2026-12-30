@@ -6,7 +6,7 @@ function asgShow(k) { asgOpen = asgOpen === k ? null : k; show(tab); }
 function asgGroups() {
   const g = new Map();
   (window.plLists ? plLists() : []).forEach(L => g.set('L' + L.id, { k: 'L' + L.id, id: L.id, a: [] }));   // every open pick list, even with no stock
-  D.picks.filter(p => p.picked < p.qty).forEach(p => {
+  D.picks.filter(p => p.picked < p.qty && !(window.plClosed && plClosed(plOf(p.so_id)))).forEach(p => {
     const id = window.plOf ? plOf(p.so_id) : null, k = id ? 'L' + id : 'S' + p.so_no;
     if (!g.has(k)) g.set(k, { k, id, a: [] });
     g.get(k).a.push(p);

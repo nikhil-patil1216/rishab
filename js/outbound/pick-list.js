@@ -25,6 +25,10 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 .pltabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.pltabs button{margin:0;padding:10px 16px}
 .plhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}.plhead h3{margin:0;font-size:22px;color:var(--pri)}
 .plact{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:190px}.plact select{max-width:170px}
+/* compact pick list tables, so the Action column is visible */
+@media(min-width:641px){.plc .alv th,.plc .alv td{padding:3px 5px;font-size:11.5px;white-space:normal;vertical-align:middle}
+.plc .alv td input:not([type=checkbox]){width:90px;min-width:0;padding:3px}.plc .alv button.sm{padding:2px 6px;font-size:11px;margin:1px}
+.plc .alv .plact{min-width:150px}.plc .alv .plact select{max-width:120px}.plc .alv .pbar{width:45px}}
 </style>`);
 
 async function fetchAll(force) {
@@ -105,7 +109,7 @@ window.plLists = () => {
   const so = soMap(), by = new Map();
   lines.forEach(l => { const o = so.get(l.so_id); if (o) (by.get(l.list_id) || by.set(l.list_id, []).get(l.list_id)).push({ o }); });
   const got = new Map(); D.picks.forEach(p => got.set(p.so_id, (got.get(p.so_id) || 0) + p.picked));
-  return lists.filter(L => (by.get(L.id) || []).some(x => (got.get(x.o.id) || 0) < x.o.need)).map(L => ({ id: L.id, soIds: by.get(L.id).map(x => x.o.id) }));
+  return lists.filter(L => !isClosed(L) && (by.get(L.id) || []).some(x => (got.get(x.o.id) || 0) < x.o.need)).map(L => ({ id: L.id, soIds: by.get(L.id).map(x => x.o.id) }));
 };
 /* many saves, ONE reload at the end (reloading after every line made the app hang) */
 window.bulk = async (fn, list) => {
@@ -160,6 +164,30 @@ const need = a => a.reduce((n, x) => n + +x.o.need, 0), got = a => a.reduce((n, 
 const isDone = a => a.length > 0 && a.every(x => picked(x.o) >= x.o.need);
 const pickers = a => [...new Set(a.flatMap(x => tasks(x.o.id)).filter(p => p.picker).map(p => uname(p.picker)))].join(', ');
 const isManual = L => L.mode === 'manual';
+/* partial pick: request with reason -> admin approval -> list closes short and moves to history */
+const isClosed = L => L.partial_status === 'approved';
+window.plClosed = id => lists.some(L => L.id === id && isClosed(L));
+const partBadge = L => !L.partial_status ? '' : `<br>${badge({ pending: 'Partial — approval pending', approved: 'Partial completed', rejected: 'Partial rejected' }[L.partial_status])}<br><small>Reason: ${esc(L.partial_reason || '')}</small>`;
+const partBtns = (L, a) => isDone(a) || isClosed(L) ? '' : L.partial_status !== 'pending' ? `<button class="sm warn" onclick="plPartial(${L.id})">½ Partial pick</button>`
+  : isBoss() ? `<button class="sm primary" onclick="plPartialOk(${L.id},true)">✔ Approve partial</button><button class="sm danger" onclick="plPartialOk(${L.id},false)">✖ Reject</button>` : '';
+window.plPartial = async id => {
+  const a = listOrders(id);
+  if (!got(a)) return toast('Pick some qty first, then use Partial pick', 1);
+  const why = prompt(`Partial pick ${plNo(id)}: ${got(a)} of ${need(a)} picked. Enter the reason (required):`);
+  if (why === null) return;
+  if (!why.trim()) return toast('Reason is required', 1);
+  if (!ok(await db.from('pick_lists').update({ partial_status: 'pending', partial_reason: why.trim(), partial_by: uname(D.me.id), partial_at: new Date().toISOString() }).eq('id', id))) return;
+  toast('Sent for admin approval'); await fetchAll(true); show(tab);
+};
+window.plPartialOk = async (id, yes) => {
+  if (!isBoss()) return toast('Only admin can approve', 1);
+  const a = listOrders(id);
+  if (!confirm(yes ? `Approve partial pick ${plNo(id)}? Pending qty ${need(a) - got(a)} will not be picked in this list.` : `Reject partial pick ${plNo(id)}?`)) return;
+  const r = await db.from('pick_lists').update({ partial_status: yes ? 'approved' : 'rejected', partial_ok_by: uname(D.me.id), partial_ok_at: new Date().toISOString() }).eq('id', id).eq('partial_status', 'pending');
+  if (!ok(r)) return;
+  if (yes) await bulk('w_pick_back', a.flatMap(x => tasks(x.o.id)).filter(p => p.picker && p.picked < p.qty).map(p => ({ p: p.id })));   // remove pending qty from the picker
+  await fetchAll(true); show(tab);
+};
 window.plPrint = id => {
   const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print', 1);
   const L = lists.find(x => x.id === id) || {}, a = listOrders(id);
@@ -213,7 +241,7 @@ window.plPickOne = async so_id => {
 };
 
 function detail(L) {
-  const a = listOrders(L.id), done = isDone(a), manual = isManual(L);
+  const a = listOrders(L.id), done = isDone(a) || isClosed(L), manual = isManual(L);
   const free = D.so.filter(o => !listed(o.id) && picked(o) < o.need);
   const users = D.users.filter(u => u.role !== 'pending');
   const head = ['SO / Item', 'Material', 'Order qty', 'Picked', 'Available', 'Location', 'Remark', 'Action'];
@@ -226,6 +254,7 @@ function detail(L) {
       <input id="plq${o.id}" type="number" min="1" max="${max}" value="${max}" style="width:70px"> <button class="sm primary" onclick="plPickOne(${o.id})">➖ Pick</button>`;
     if (!picked(o)) act += ` <button class="sm danger" onclick="plRemove(${o.id})">✖ Remove</button>`;
     else if (manual) act += tasks(o.id).filter(t => t.picked > 0 && !t.packed).map(t => ` <button class="sm danger" title="Needs approval" onclick="pickReverse(${t.id})">🗑 Delete pick (${t.picked})</button>`).join('');
+    if (isClosed(L)) act = badge(picked(o) >= o.need ? 'Picked' : 'Partial completed');
     return [`<b>${esc(o.so_no)}</b> / ${esc(o.item_no)}`, `${esc(x.mat)}${x.descr ? `<br><small>${esc(x.descr)}</small>` : ''}`, o.need, picked(o), x.avail, esc(x.locs),
       `<input value="${esc(l.remark || '')}" onchange="plRemark(${o.id},this.value)">`, `<div class="plact">${act}</div>`];
   });
@@ -235,7 +264,7 @@ function detail(L) {
     ${editing && !done ? `<select onchange="plAssign(${L.id},this.value)"><option value="" selected disabled>Assign to picker (online)</option>${users.map(u => `<option value="${u.id}">${esc(u.uid)}</option>`).join('')}</select>
     <select onchange="plAdd(${L.id},this.value)"><option value="" selected disabled>Add SO line (${free.length})</option>${free.map(o => `<option value="${o.id}">${esc(o.so_no)} / ${esc(o.item_no)} — ${o.need}</option>`).join('')}</select>` : ''}
     <button onclick="plPrint(${L.id})">🖨 Print</button>`;
-  return `<div class="plhead"><button onclick="plBack()">← Back to pick lists</button><h3>${plNo(L.id)}</h3>${badge(manual ? 'Manual' : 'Online')} ${badge(done ? 'Picked' : 'Pending')}</div>`
+  return `<div class="plhead"><button onclick="plBack()">← Back to pick lists</button><h3>${plNo(L.id)}</h3>${badge(manual ? 'Manual' : 'Online')} ${isClosed(L) ? '' : badge(done ? 'Picked' : 'Pending')}${partBadge(L)}</div>`
     + panel(editing ? 'Edit pick list' : 'Pick list details', info_ + `<div class="btns">${acts}</div>`)
     + panel(`Lines (${a.length})`, table(head, body));
 }
@@ -245,7 +274,8 @@ const PL_TABS = [['manual', 'Manual open picking'], ['online', 'Online open pick
 const tabOk = k => !(window.umHidden && window.umHidden('Pick List:' + PL_TABS.find(x => x[0] === k)[1]));
 const ymd = t => t ? new Date(t).toLocaleDateString('en-CA') : '';
 const inDate = d => (!dFrom && !dTo) || (!!d && (!dFrom || d >= dFrom) && (!dTo || d <= dTo));
-const inTab = (x, k) => k === 'history' ? isDone(x.a) : x.a.length > 0 && !isDone(x.a) && isManual(x.L) === (k === 'manual');   // history = completed only
+const finished = x => isDone(x.a) || isClosed(x.L);
+const inTab = (x, k) => x.a.length > 0 && (k === 'history' ? finished(x) : !finished(x) && isManual(x.L) === (k === 'manual'));   // history = completed only
 const lineKey = o => JSON.stringify([o.so_no, o.item_no]);
 const pickLog = () => D.log.filter(x => String(x.action).toUpperCase() === 'PICKED');
 /* tab's pick lists for the chosen dates: history goes by completion date (last pick), open tabs by created date */
@@ -254,7 +284,7 @@ const listsIn = k => {
   const so = soMap();
   return lists.map(L => {
     const a = listOrders(L.id, so), done = a.map(x => last[lineKey(x.o)]).filter(Boolean).sort().pop();
-    return { L, a, day: k === 'history' && done ? done : ymd(L.created_at) };
+    return { L, a, day: k !== 'history' ? ymd(L.created_at) : isClosed(L) ? ymd(L.partial_ok_at) : done || ymd(L.created_at) };
   }).filter(x => inTab(x, k) && inDate(x.day));
 };
 window.plTab = k => { plt = k; view = null; sel.clear(); show(tab); };
@@ -262,11 +292,11 @@ window.plDate = (k, v) => { if (k === 'from') dFrom = v; else dTo = v; show(tab)
 window.plDateClear = () => { dFrom = dTo = ''; show(tab); };
 window.plReport = () => {
   const hist = plt === 'history', shown = listsIn(plt);
-  const head = ['Pick list', 'Created date', ...(hist ? ['Completed date'] : []), 'Type', 'Status', 'SO', 'Item', 'Material no', 'Description', 'Order qty', 'Picked', 'Pending', 'Picker', 'Location', 'Remark'];
+  const head = ['Pick list', 'Created date', ...(hist ? ['Completed date'] : []), 'Type', 'Status', 'SO', 'Item', 'Material no', 'Description', 'Order qty', 'Picked', 'Pending', 'Picker', 'Location', 'Remark', 'Partial reason', 'Approved by'];
   const body = shown.flatMap(({ L, a, day }) => a.map(({ o, l }) => {
     const x = info(o);
-    return [plNo(L.id), ymd(L.created_at), ...(hist ? [day] : []), isManual(L) ? 'Manual' : 'Online', isDone(a) ? 'Completed' : 'Open', o.so_no, o.item_no, x.mat, x.descr,
-      +o.need, picked(o), Math.max(0, o.need - picked(o)), pickers([{ o }]), x.locs, l.remark || ''];
+    return [plNo(L.id), ymd(L.created_at), ...(hist ? [day] : []), isManual(L) ? 'Manual' : 'Online', isClosed(L) ? 'Partial completed' : isDone(a) ? 'Completed' : 'Open', o.so_no, o.item_no, x.mat, x.descr,
+      +o.need, picked(o), Math.max(0, o.need - picked(o)), pickers([{ o }]), x.locs, l.remark || '', L.partial_reason || '', isClosed(L) ? L.partial_ok_by || '' : ''];
   }));
   const keys = new Set(shown.flatMap(x => x.a.map(y => lineKey(y.o))));
   const log = pickLog().filter(x => hist ? keys.has(lineKey(x)) : inDate(x.d))
@@ -288,10 +318,10 @@ function screen() {
     + (free.length ? `<div class="btns"><button class="primary" onclick="plMake()">Make pick list from ticked</button></div>` : ''));
   const HEADL = ['Pick list', 'SO no', 'Picked', 'Type', 'Status', 'Picker', 'Remark', 'Action'];
   const row = ({ L, a, day }) => [`<b>${plNo(L.id)}</b><br><small>${L.created_at ? new Date(L.created_at).toLocaleString('sv-SE').slice(0, 16) : '—'}</small>${plt === 'history' ? `<br><small>✔ Completed: ${day}</small>` : ''}`, esc([...new Set(a.map(x => x.o.so_no))].join(', ')), prog(got(a), need(a)),
-    badge(isManual(L) ? 'Manual' : 'Online'), badge(isDone(a) ? 'Picked' : 'Pending'), pickers(a) || '—', `<input value="${esc(L.remark || '')}" placeholder="Remark" onchange="plListRemark(${L.id},this.value)">`,
-    `<button class="sm" onclick="plView(${L.id})">👁 View</button> <button class="sm" onclick="plView(${L.id},true)">✏ Edit</button>
-     ${isDone(a) ? '' : `<button class="sm primary" onclick="plMode(${L.id},'manual')">✋ Manual pick</button>`} <button class="sm" onclick="plPrint(${L.id})">🖨 Print</button>
-     ${got(a) ? '' : `<button class="sm danger" onclick="plDelete(${L.id})">🗑 Delete</button>`}`];
+    badge(isManual(L) ? 'Manual' : 'Online'), (isClosed(L) ? '' : badge(isDone(a) ? 'Picked' : 'Pending')) + partBadge(L), pickers(a) || '—', `<input value="${esc(L.remark || '')}" placeholder="Remark" onchange="plListRemark(${L.id},this.value)">`,
+    `<div class="plact">${partBtns(L, a)}<button class="sm" onclick="plView(${L.id})">👁 View</button> <button class="sm" onclick="plView(${L.id},true)">✏ Edit</button>
+     ${isDone(a) || isClosed(L) ? '' : `<button class="sm primary" onclick="plMode(${L.id},'manual')">✋ Manual pick</button>`} <button class="sm" onclick="plPrint(${L.id})">🖨 Print</button>
+     ${got(a) ? '' : `<button class="sm danger" onclick="plDelete(${L.id})">🗑 Delete</button>`}</div>`];
   const shown = listsIn(plt), title = PL_TABS.find(x => x[0] === plt)[1];
   const dates = `<div class="ib" style="margin-bottom:8px">From <input id="plfrom" type="date" value="${dFrom}" onchange="plDate('from',this.value)"> To <input id="plto" type="date" value="${dTo}" onchange="plDate('to',this.value)">
     <button onclick="plDateClear()">Clear dates</button> <button onclick="plReport()">📊 Date report (Excel)</button></div>`;
@@ -319,7 +349,7 @@ const oShow = show;
 show = t => {
   oShow(t); if (!D || !D.me) return;
   const m = PT || $('main'), title = m.querySelector('.ptitle');
-  if (tab === T) m.innerHTML = (title ? title.outerHTML : '') + screen();
+  if (tab === T) m.innerHTML = (title ? title.outerHTML : '') + `<div class="plc">${screen()}</div>`;
   if (tab === 'Sales Order') { const old = m.querySelector('#sopunch'); if (old) old.outerHTML = punchHtml(); }
   if (!PT) fetchAll();
 };
