@@ -58,13 +58,18 @@ async function makeLists(ids, n) {
 window.plSet = (i, k, v) => rows[i][k] = v;
 window.plRow = () => { rows.push(blank()); softRedraw(); };
 window.plSize = v => size = v;
-window.plPaste = (e, i) => {
-  const t = e.clipboardData.getData('text'); if (!/[\t\n]/.test(t)) return;
+/* Excel paste: each Excel row -> a grid row, each Excel column -> a box, starting at the box pasted into */
+window.plPaste = (e, i, j) => {
+  const t = e.clipboardData ? e.clipboardData.getData('text') : e.data || '';   // e.data: paste from phone keyboard
+  if (!/[\t\r\n]/.test(t)) return;
   e.preventDefault();
-  t.trim().split(/\r?\n/).forEach((s, n) => { const c = s.split('\t'); rows[i + n] = Object.fromEntries(COLS.map(([k], j) => [k, (c[j] || '').trim()])); });
+  t.replace(/[\r\n]+$/, '').split(/\r\n|\n|\r/).forEach((s, n) => {
+    const r = rows[i + n] || (rows[i + n] = blank());
+    s.split('\t').forEach((v, k) => { if (COLS[j + k]) r[COLS[j + k][0]] = v.trim(); });
+  });
   softRedraw();
 };
-const punchHtml = () => `<div id="sheet"><div class="scroll"><table><tr><th>#</th>${COLS.map(c => `<th>${c[1]}</th>`).join('')}</tr>${rows.map((r, i) => `<tr><td>${i + 1}</td>${COLS.map(([k]) => `<td><input value="${esc(r[k])}" oninput="plSet(${i},'${k}',this.value)" ${k === 'so' ? `onpaste="plPaste(event,${i})"` : ''}></td>`).join('')}</tr>`).join('')}</table></div>
+const punchHtml = () => `<div id="sheet"><div class="scroll"><table><tr><th>#</th>${COLS.map(c => `<th>${c[1]}</th>`).join('')}</tr>${rows.map((r, i) => `<tr><td>${i + 1}</td>${COLS.map(([k], j) => `<td><input value="${esc(r[k])}" oninput="plSet(${i},'${k}',this.value)" onpaste="plPaste(event,${i},${j})" onbeforeinput="plPaste(event,${i},${j})"></td>`).join('')}</tr>`).join('')}</table></div>
   <div class="btns"><button onclick="plRow()">➕ Row</button><button class="primary" onclick="plPunch()">💾 Save SO + pick list</button></div></div>`;
 function softRedraw() { const s = $('sheet'); if (s) s.outerHTML = punchHtml(); }
 window.plPunch = async () => {
