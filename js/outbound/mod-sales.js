@@ -37,7 +37,11 @@ function soView(id) {
 }
 
 let soTab = 'create';   // Sales Order screen: 'create' or 'list'
-function soScreen(k) { soTab = k; soOpen = null; show(tab); }
+function soScreen(k) {
+  soOpen = null;
+  if (k === 'list' && can('Pick List')) { soTab = 'create'; return show('Pick List'); }   // same screen as Pick List
+  soTab = k; show(tab);
+}
 
 let soOpen = null;   // pick list (or SO without list) whose lines are on screen
 function soGroup(k) { soOpen = k; show(tab); }

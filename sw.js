@@ -1,5 +1,5 @@
-/* NIRAX EWMS v32 — show cache first, update in background (stale-while-revalidate) */
-const CACHE = 'ewms-v32';
+/* NIRAX EWMS v33 — show cache first, update in background (stale-while-revalidate) */
+const CACHE = 'ewms-v33';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())

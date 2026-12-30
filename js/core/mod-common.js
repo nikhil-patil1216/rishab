@@ -32,6 +32,7 @@ async function excel(input, fn) {
   const c = await act(rpc, { p: rows });
   if (c !== null) c > 0 ? toast(c + ' lines processed') : toast('No lines were processed (check duplicates / qty)', 1);
   input.value = '';
+  return c === null ? null : rows;
 }
 
 async function save(sheets, name) {

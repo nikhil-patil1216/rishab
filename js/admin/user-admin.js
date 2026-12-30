@@ -22,7 +22,7 @@ const BTN = {
     ['View', 'td [onclick^="plView("]:not([onclick*="true"])'], ['Edit', 'td [onclick^="plView("][onclick$="true)"]'],
     ['Manual pick', oc('plMode', "'manual')")], ['Switch to online', oc('plMode', "'online')")],
     ['Tick line', 'input[title="Select for bulk manual pick"]'], ['Manual pick ticked', on('plPick')], ['Select location', 'select[onchange^="plRackSet("]'], ['Pick (single line)', `${on('plPickOne')},input[id^="plq"]`],
-    ['Assign picker', 'select[onchange^="plAssign("]'], ['Add SO line', 'select[onchange^="plAdd("]'], ['Make pick list', on('plMake')],
+    ['Assign picker', 'select[onchange^="plAssign("]'], ['Add SO line', 'select[onchange^="plAdd("]'], ['Make pick list', `${on('plMake')},${on('plMakeAll')}`],
     ['List remark', 'input[onchange^="plListRemark("]'], ['Line remark', 'input[onchange^="plRemark("]'],
     ['Remove line', on('plRemove')], ['Delete pick (reverse)', on('pickReverse')], ['Delete pick list', on('plDelete')],
     ['Print', on('plPrint')], ['Date filter', '#plfrom,#plto,' + on('plDateClear')], ['Date report (Excel)', on('plReport')]],

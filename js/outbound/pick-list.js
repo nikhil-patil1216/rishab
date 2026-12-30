@@ -25,16 +25,45 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 .pltabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.pltabs button{margin:0;padding:10px 16px}
 .plhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}.plhead h3{margin:0;font-size:22px;color:var(--pri)}
 .plact{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:190px}.plact select{max-width:170px}
-/* compact pick list tables, so the Action column is visible */
-@media(min-width:641px){.plc .alv th,.plc .alv td{padding:3px 5px;font-size:11.5px;white-space:normal;vertical-align:middle}
-.plc .alv td input:not([type=checkbox]){width:90px;min-width:0;padding:3px}.plc .alv button.sm{padding:2px 6px;font-size:11px;margin:1px}
-.plc .alv .plact{min-width:150px}.plc .alv .plact select{max-width:120px}.plc .alv .pbar{width:45px}}
+.pltools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;font-size:15px}
+.pltools input,.pltools button{margin:0;font-size:15px;padding:9px 12px;border-radius:8px}.pltools .plq{flex:1;min-width:220px}
+.plgrid{overflow-x:auto;background:var(--card,#fff);border:1px solid #8fa9cb}
+.pltable{width:100%;border-collapse:collapse;font-size:14px}
+.pltable th,.pltable td{border:1px solid #b8c8de;padding:4px 8px;text-align:left;vertical-align:middle;white-space:nowrap}
+.pltable th{background:#dbe7f5;color:#16365f;font-weight:700;padding:7px 8px}
+.pltable th.act,.pltable td.act{text-align:center;padding:4px}
+.pltable tbody tr:nth-child(even){background:#8894a814}.pltable tbody tr:hover{background:#fdf0b0}
+body.dark .pltable th{background:#1f2f45;color:#cfe0f5}body.dark .pltable tbody tr:hover{background:#223653}
+.plno{font-weight:800;color:var(--dark)}
+.pltable input{width:100%;min-width:90px;margin:0;font-size:13px;padding:4px 7px;border-radius:4px}
+.pltable button{margin:0;font-size:13px;font-weight:600;padding:4px 9px;border-radius:4px;white-space:nowrap}
+.pltable .del{color:#c62828}
+/* same look for every table */
+.alv .scroll{border-color:#8fa9cb}.alv table,#sheet table,table#sheet{font-size:14px}
+.alv th,.alv td,#sheet th,#sheet td{border:1px solid #b8c8de;padding:4px 8px;vertical-align:middle}
+.alv th,#sheet th{background:#dbe7f5;color:#16365f;font-weight:700;padding:7px 8px}
+.alv tbody tr:hover td,#sheet tr:hover td{background:#fdf0b0}
+.alv th:first-child,.alv td:first-child{display:none}
+.alv td button,.alv td select,.alv td input{margin:0 2px 0 0;font-size:13px;padding:4px 9px;border-radius:4px}
+.alvbar{background:var(--card);border-color:#8fa9cb}.alvbar .vsel{display:none}
+.alvbar .tq,.alvbar .tcol{border-radius:8px;font-size:15px;padding:9px 12px}
+body.dark .alv th,body.dark #sheet th{background:#1f2f45;color:#cfe0f5}body.dark .alv tbody tr:hover td,body.dark #sheet tr:hover td{background:#223653}
 </style>`);
 
+/* Supabase gives at most 1000 rows per request, so read page by page */
+async function readAll(t, key) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const r = await db.from(t).select('*').order(key).range(from, from + 999);
+    if (r.error) return r;
+    out.push(...r.data);
+    if (r.data.length < 1000) return { data: out };
+  }
+}
 async function fetchAll(force) {
   if (!force && Date.now() - last < 5000) return;
   last = Date.now();
-  const [a, b, c] = await Promise.all(['pick_lists', 'pick_list_lines', 'so_extra'].map(t => db.from(t).select('*')));
+  const [a, b, c] = await Promise.all([['pick_lists', 'id'], ['pick_list_lines', 'so_id'], ['so_extra', 'so_id']].map(([t, k]) => readAll(t, k)));
   err = (a.error || b.error || c.error || {}).message || '';
   if (err) return;
   lists = a.data.sort((x, y) => y.id - x.id); lines = b.data; extra = Object.fromEntries(c.data.map(x => [x.so_id, x]));
@@ -52,10 +81,25 @@ async function makeLists(ids, n) {
   n = n > 0 ? n : all.length;
   for (let i = 0; i < all.length; i += n) {
     const r = await db.from('pick_lists').insert({}).select().single(); if (!ok(r)) return;
-    if (!ok(await db.from('pick_list_lines').insert(all.slice(i, i + n).flat().map(so_id => ({ so_id, list_id: r.data.id }))))) return;
+    if (!ok(await db.from('pick_list_lines').insert(all.slice(i, i + n).flat().map(so_id => ({ so_id, list_id: r.data.id }))))) {
+      await db.from('pick_lists').delete().eq('id', r.data.id); return;   // no empty pick list left behind
+    }
     toast(plNo(r.data.id) + ' created');
   }
   sel.clear(); await fetchAll(true);
+}
+
+/* every punched SO + Item that is still pending and has no pick list gets one (new line or already saved line) */
+async function listPunched(sent) {
+  let r = await db.rpc('w_data');                          // fresh SO list straight from the server
+  if (r.error) r = await db.rpc('w_data');                 // one retry
+  await fetchAll(true);
+  if (r.error || err) { toast('SO saved, but the pick list was not made. Open Pick List > SO lines without pick list', 1); return null; }
+  D.so = r.data.so || []; D.picks = r.data.picks || D.picks;
+  const found = D.so.filter(o => sent.some(x => same(x.so, o.so_no) && same(x.item, o.item_no)));
+  const ids = found.filter(o => !listed(o.id) && picked(o) < o.need).map(o => o.id);
+  if (ids.length) await makeLists(ids, 0);
+  return { found, ids };
 }
 
 /* ---- punch ---- */
@@ -82,19 +126,23 @@ window.plPunch = async () => {
   await fetchAll(true); if (err) return toast('Run pick_list.sql first: ' + err, 1);
   const before = new Set(D.so.map(o => o.id));
   if (await act('w_upload_c', { p: use.map(r => ({ so: r.so.trim(), item: r.item.trim(), qty: +r.qty })) }) === null) return;
-  const made = D.so.filter(o => !before.has(o.id));
-  if (!made.length) return toast('Not saved — duplicate SO/Item?', 1);
-  const ex = made.map(o => { const r = use.find(x => same(x.so, o.so_no) && same(x.item, o.item_no)) || {}; return { so_id: o.id, mat: r.mat || '', descr: r.descr || '' }; });
-  ok(await db.from('so_extra').upsert(ex));
-  if (made.length < use.length) toast(`${use.length - made.length} line(s) not saved`, 1);
-  rows = [blank(), blank(), blank()]; softRedraw();
-  await makeLists(made.map(o => o.id), 0);
+  const res = await listPunched(use);
+  if (!res) return;
+  if (!res.found.length) return toast('Not saved — check SO / Item', 1);
+  const made = res.found.filter(o => !before.has(o.id));
+  if (made.length) ok(await db.from('so_extra').upsert(made.map(o => { const r = use.find(x => same(x.so, o.so_no) && same(x.item, o.item_no)) || {}; return { so_id: o.id, mat: r.mat || '', descr: r.descr || '' }; })));
+  const lost = use.filter(x => !res.found.some(o => same(x.so, o.so_no) && same(x.item, o.item_no)));
+  if (lost.length) toast(`${lost.length} line(s) not saved`, 1);
+  if (!made.length && !res.ids.length) return toast('These SO / Item lines already exist — see Pick List', 1);
+  rows = lost.length ? lost : [blank(), blank(), blank()]; softRedraw();
+  await fetchAll(true); show(tab);
 };
 
 /* ---- pick list screen ---- */
 window.plOnline = async id => { if (ok(await db.from('pick_lists').update({ mode: 'online' }).eq('id', id))) await fetchAll(true); };
 window.plTick = (id, v) => v ? sel.add(id) : sel.delete(id);
 window.plMake = async () => { await makeLists([...sel], 0); show(tab); };
+window.plMakeAll = async () => { await fetchAll(true); if (!err) await makeLists(D.so.filter(o => !listed(o.id) && picked(o) < o.need).map(o => o.id), 0); show(tab); };
 
 const info = o => {
   const p = open(o), st = D.stock.filter(s => s.so_no === o.so_no && s.item_no === o.item_no && s.bal > 0);
@@ -168,8 +216,8 @@ const isManual = L => L.mode === 'manual';
 const isClosed = L => L.partial_status === 'approved';
 window.plClosed = id => lists.some(L => L.id === id && isClosed(L));
 const partBadge = L => !L.partial_status ? '' : `<br>${badge({ pending: 'Partial — approval pending', approved: 'Partial completed', rejected: 'Partial rejected' }[L.partial_status])}<br><small>Reason: ${esc(L.partial_reason || '')}</small>`;
-const partBtns = (L, a) => isDone(a) || isClosed(L) ? '' : L.partial_status !== 'pending' ? `<button class="sm warn" onclick="plPartial(${L.id})">½ Partial pick</button>`
-  : isBoss() ? `<button class="sm primary" onclick="plPartialOk(${L.id},true)">✔ Approve partial</button><button class="sm danger" onclick="plPartialOk(${L.id},false)">✖ Reject</button>` : '';
+const partBtns = (L, a) => isDone(a) || isClosed(L) ? '' : L.partial_status !== 'pending' ? `<button class="sm warn" onclick="plPartial(${L.id})">½ Partial</button>`
+  : isBoss() ? `<button class="sm primary" onclick="plPartialOk(${L.id},true)">✔ Approve</button><button class="sm danger" onclick="plPartialOk(${L.id},false)">✖ Reject</button>` : '';
 window.plPartial = async id => {
   const a = listOrders(id);
   if (!got(a)) return toast('Pick some qty first, then use Partial pick', 1);
@@ -287,6 +335,9 @@ const listsIn = k => {
     return { L, a, day: k !== 'history' ? ymd(L.created_at) : isClosed(L) ? ymd(L.partial_ok_at) : done || ymd(L.created_at) };
   }).filter(x => inTab(x, k) && inDate(x.day));
 };
+let plQ = '';
+/* hide cards that do not match, without redrawing (keeps the cursor in the search box) */
+window.plFind = v => { plQ = v; const q = v.trim().toUpperCase(); document.querySelectorAll('.plcard').forEach(c => c.style.display = c.textContent.toUpperCase().includes(q) ? '' : 'none'); };
 window.plTab = k => { plt = k; view = null; sel.clear(); show(tab); };
 window.plDate = (k, v) => { if (k === 'from') dFrom = v; else dTo = v; show(tab); };
 window.plDateClear = () => { dFrom = dTo = ''; show(tab); };
@@ -315,28 +366,43 @@ function screen() {
   if (plt !== 'free' && !tabs.some(([k]) => k === plt)) plt = tabs.length ? tabs[0][0] : 'free';
   const bar = `<div class="pltabs">${tabs.map(([k, n]) => `<button class="${k === plt ? 'primary' : ''}" onclick="plTab('${k}')">${n} (${listsIn(k).length})</button>`).join('')}<button class="${plt === 'free' ? 'primary' : ''}" onclick="plTab('free')">SO lines without pick list (${free.length})</button></div>`;
   if (plt === 'free') return window.umHidden && umHidden('Pick List:SO lines without pick list') ? bar : bar + panel(`SO lines without pick list (${free.length})`, table(['✔', 'SO', 'Item', 'Order qty'], free.map(o => [`<input type="checkbox" ${sel.has(o.id) ? 'checked' : ''} onchange="plTick(${o.id},this.checked)">`, esc(o.so_no), esc(o.item_no), o.need]))
-    + (free.length ? `<div class="btns"><button class="primary" onclick="plMake()">Make pick list from ticked</button></div>` : ''));
-  const HEADL = ['Pick list', 'SO no', 'Picked', 'Type', 'Status', 'Picker', 'Remark', 'Action'];
-  const row = ({ L, a, day }) => [`<b>${plNo(L.id)}</b><br><small>${L.created_at ? new Date(L.created_at).toLocaleString('sv-SE').slice(0, 16) : '—'}</small>${plt === 'history' ? `<br><small>✔ Completed: ${day}</small>` : ''}`, esc([...new Set(a.map(x => x.o.so_no))].join(', ')), prog(got(a), need(a)),
-    badge(isManual(L) ? 'Manual' : 'Online'), (isClosed(L) ? '' : badge(isDone(a) ? 'Picked' : 'Pending')) + partBadge(L), pickers(a) || '—', `<input value="${esc(L.remark || '')}" placeholder="Remark" onchange="plListRemark(${L.id},this.value)">`,
-    `<div class="plact">${partBtns(L, a)}<button class="sm" onclick="plView(${L.id})">👁 View</button> <button class="sm" onclick="plView(${L.id},true)">✏ Edit</button>
-     ${isDone(a) || isClosed(L) ? '' : `<button class="sm primary" onclick="plMode(${L.id},'manual')">✋ Manual pick</button>`} <button class="sm" onclick="plPrint(${L.id})">🖨 Print</button>
-     ${got(a) ? '' : `<button class="sm danger" onclick="plDelete(${L.id})">🗑 Delete</button>`}</div>`];
+    + (free.length ? `<div class="btns"><button class="primary" onclick="plMakeAll()">Make pick list for all</button><button onclick="plMake()">Make pick list from ticked</button></div>` : ''));
+  const card = ({ L, a, day }) => {
+    const n = need(a), g = got(a), over = isDone(a) || isClosed(L);
+    const sos = [...new Set(a.map(x => x.o.so_no))];
+    const act = html => `<td class="act">${html || '—'}</td>`;
+    return `<tr class="plcard">
+      <td class="plno">${plNo(L.id)}</td>
+      <td>${L.created_at ? new Date(L.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}</td>
+      ${plt === 'history' ? `<td>${day}</td>` : ''}
+      <td title="${esc(sos.join(', '))}">${esc(sos.slice(0, 2).join(', '))}${sos.length > 2 ? ` <b>+${sos.length - 2}</b>` : ''}<span hidden>${esc(sos.join(' '))}</span></td>
+      <td><b>${g}</b> / ${n}</td>
+      <td>${isManual(L) ? 'Manual' : 'Online'}</td>
+      <td title="${esc(L.partial_reason || '')}">${L.partial_status ? badge({ pending: 'Partial approval pending', approved: 'Partial completed', rejected: 'Partial rejected' }[L.partial_status]) : badge(isDone(a) ? 'Picked' : 'Pending')}</td>
+      <td>${esc(pickers(a)) || '—'}</td>
+      <td><input value="${esc(L.remark || '')}" placeholder="Remark" onchange="plListRemark(${L.id},this.value)"></td>
+      ${act(over ? '' : `<button class="primary" onclick="plMode(${L.id},'manual')">✋ Pick</button>`)}
+      ${act(partBtns(L, a))}
+      ${act(`<button title="View" onclick="plView(${L.id})">👁</button>`)}
+      ${act(`<button title="Edit" onclick="plView(${L.id},true)">✏</button>`)}
+      ${act(`<button title="Print" onclick="plPrint(${L.id})">🖨</button>`)}
+      ${act(g ? '' : `<button class="del" title="Delete" onclick="plDelete(${L.id})">🗑</button>`)}</tr>`;
+  };
+  const cols = ['Pick list', 'Date', ...(plt === 'history' ? ['Completed'] : []), 'SO no', 'Picked', 'Type', 'Status', 'Picker', 'Remark'], actions = ['Manual pick', 'Partial', 'View', 'Edit', 'Print', 'Delete'];
   const shown = listsIn(plt), title = PL_TABS.find(x => x[0] === plt)[1];
-  const dates = `<div class="ib" style="margin-bottom:8px">From <input id="plfrom" type="date" value="${dFrom}" onchange="plDate('from',this.value)"> To <input id="plto" type="date" value="${dTo}" onchange="plDate('to',this.value)">
+  const dates = `<div class="pltools"><input id="ssq" class="plq search" placeholder="🔍 Search PL no, SO no, picker" value="${esc(plQ)}" oninput="plFind(this.value)">
+    From <input id="plfrom" type="date" value="${dFrom}" onchange="plDate('from',this.value)"> To <input id="plto" type="date" value="${dTo}" onchange="plDate('to',this.value)">
     <button onclick="plDateClear()">Clear dates</button> <button onclick="plReport()">📊 Date report (Excel)</button></div>`;
   const total = `<p class="hint"><b>Open pick lists: ${plLists().length}</b> (Manual ${listsIn('manual').length} + Online ${listsIn('online').length}${dFrom || dTo ? ', selected dates' : ''})</p>`;
-  return bar + total + panel(`${title} (${shown.length})`, dates + table(HEADL, shown.map(row)));
+  return bar + total + panel(`${title} (${shown.length})`, dates + (shown.length ? `<div class="plgrid"><table class="pltable"><thead><tr>${cols.map(h => `<th>${h}</th>`).join('')}${actions.map(h => `<th class="act">${h}</th>`).join('')}</tr></thead><tbody>${shown.map(card).join('')}</tbody></table></div>` : '<p class="hint">No pick lists here.</p>'));
+  
 }
 
 const oExcel = excel;
 excel = async (input, fn) => {
   if (fn !== 'w_upload') return oExcel(input, fn);
-  await fetchAll(true);
-  const before = new Set(D.so.map(o => o.id));
-  await oExcel(input, fn);
-  const made = D.so.filter(o => !before.has(o.id));
-  if (made.length && !err) await makeLists(made.map(o => o.id), 0);
+  const sent = await oExcel(input, fn);
+  if (sent) await listPunched(sent);
 };
 let syncTO;
 const sync = () => { clearTimeout(syncTO); syncTO = setTimeout(() => { if (D && D.me) fetchAll(true); }, 400); };
@@ -349,7 +415,8 @@ const oShow = show;
 show = t => {
   oShow(t); if (!D || !D.me) return;
   const m = PT || $('main'), title = m.querySelector('.ptitle');
-  if (tab === T) m.innerHTML = (title ? title.outerHTML : '') + `<div class="plc">${screen()}</div>`;
+  if (tab === T) m.innerHTML = (title ? title.outerHTML : '') + screen();
+    if (plQ) plFind(plQ);
   if (tab === 'Sales Order') { const old = m.querySelector('#sopunch'); if (old) old.outerHTML = punchHtml(); }
   if (!PT) fetchAll();
 };
