@@ -22,7 +22,7 @@ function tsort(th) {
 function navHtml() {
   const c = {
     'Putaway': D.stock.filter(s => !s.rack).length,
-    'Assign': D.picks.filter(p => p.picked < p.qty && !p.picker).length,
+    'Assign': window.plLists ? plLists().length : 0,
     'Picking': D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id).length,
     'Packing': D.picks.filter(p => p.packed < p.picked).length,
     'Approvals': D.dels.filter(d => d.status === 'pending').length
@@ -181,7 +181,7 @@ function v11Extras() {
 }
 
 function pendCounts() {
-  return { 'Putaway': D.stock.filter(s => !s.rack).length, 'Assign': D.picks.filter(p => p.picked < p.qty && !p.picker).length,
+  return { 'Putaway': D.stock.filter(s => !s.rack).length, 'Assign': window.plLists ? plLists().length : 0,
     'Picking': D.picks.filter(p => p.approved && p.picked < p.qty && p.picker === D.me.id).length, 'Packing': D.picks.filter(p => p.packed < p.picked).length,
     'Approvals': D.dels.filter(d => d.status === 'pending').length };
 }

@@ -1,45 +1,55 @@
-/* NIRAX EWMS — assign module */
-function screenAssign(m, pend) {
-    const pickers = D.users.filter(u => u.role !== 'pending');
-    const rows = D.picks.filter(p => p.picked < p.qty);
-    m.innerHTML = pickRecord() + panel(`Assign / approve picker (${rows.length})`,
-      table(['SO/Item', 'Qty', 'Picked', 'Pending', 'Rack', 'Status', 'Assigned to', 'Assign', 'Unassign', 'Del'], rows.map(p => [key(p), p.qty, p.picked, p.qty - p.picked, rackInfo(p), badge(state(p)) + (!p.approved && inPutaway(p) ? ' ' + badge('Putaway stock — approval needed') : ''), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
-        `<select onchange="act('w_assign',{p:${p.id},p_user:this.value})"><option value="" disabled selected>${p.approved ? 'Choose picker' : 'Approve + assign'}</option>${pickers.map(u => `<option value="${u.id}" ${u.id === p.picker ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>`,
-        p.picker && isBoss() ? `<button class="sm warn" title="Remove the picker — task goes back to Assign pending" onclick="pickBack(${p.id})">↩ Unassign</button>` : '—',
-        delBtn('pick', p.id)])));
-  }
+/* NIRAX EWMS — assign module: pick list wise */
+let asgOpen = null;   // pick list (or SO without list) whose lines are on screen
+function asgShow(k) { asgOpen = asgOpen === k ? null : k; show(tab); }
 
-function selSO(el) { el.checked ? SEL.add(el.dataset.so) : SEL.delete(el.dataset.so); selPaint(); }
+/* open pick tasks grouped by pick list; SO without a pick list stay grouped by SO */
+function asgGroups() {
+  const g = new Map();
+  (window.plLists ? plLists() : []).forEach(L => g.set('L' + L.id, { k: 'L' + L.id, id: L.id, a: [] }));   // every open pick list, even with no stock
+  D.picks.filter(p => p.picked < p.qty).forEach(p => {
+    const id = window.plOf ? plOf(p.so_id) : null, k = id ? 'L' + id : 'S' + p.so_no;
+    if (!g.has(k)) g.set(k, { k, id, a: [] });
+    g.get(k).a.push(p);
+  });
+  return [...g.values()].sort((x, y) => (y.id || 0) - (x.id || 0));
+}
+const asgName = g => g.id ? 'PL-' + String(g.id).padStart(2, '0') : 'No pick list';
 
-function selAll(on) { document.querySelectorAll('.sosel').forEach(e => { if (e.closest('tr').style.display === 'none') return; e.checked = on; on ? SEL.add(e.dataset.so) : SEL.delete(e.dataset.so); }); selPaint(); }
-
-function selPaint() { document.querySelectorAll('.selN').forEach(e => e.textContent = SEL.size); }
-
-function printSel() { if (!SEL.size) return toast('Tick at least one SO', 1); printPick([...SEL]); }
-
-async function mergeAssign() {
-  if (!SEL.size) return toast('Tick at least one SO', 1);
-  if (!ASG) return toast('Choose a picker', 1);
-  const jobs = D.picks.filter(p => SEL.has(p.so_no) && p.picked < p.qty && p.picker !== ASG);
-  if (!jobs.length) return toast('Nothing new to assign for the selected SO', 1);
+async function asgList(k, user) {
+  const g = asgGroups().find(x => x.k === k); if (!g) return;
+  const jobs = g.a.filter(p => p.picker !== user);
+  if (!jobs.length) return toast('Already assigned to this picker', 1);
   const moved = jobs.filter(p => p.picker).length;
-  if (!confirm(`Assign ${SEL.size} SO (${jobs.length} line(s)) to ${(D.users.find(u => u.id === ASG) || {}).uid}?` + (moved ? ` ${moved} line(s) will move from another picker.` : ''))) return;
-  let n = 0; for (const p of jobs) { if (await act('w_assign', { p: p.id, p_user: ASG }) === null) break; n++; }
+  if (!confirm(`Assign ${asgName(g)} (${jobs.length} line(s)) to ${uname(user)}?` + (moved ? ` ${moved} line(s) will move from another picker.` : ''))) return show(tab);
+  const n = await bulk('w_assign', jobs.map(p => ({ p: p.id, p_user: user })));
+  if (n && g.id) await plOnline(g.id);
   if (n) toast(n + ' line(s) assigned');
 }
 
-function pickRecord() {
-  const g = {}; D.picks.forEach(p => (g[p.so_no] = g[p.so_no] || []).push(p));
-  const list = Object.entries(g).filter(([, a]) => a.some(p => p.packed < p.qty));
-  const alive = new Set(list.map(([so]) => so)); [...SEL].forEach(so => { if (!alive.has(so)) SEL.delete(so); });
+async function asgBack(k) {
+  const g = asgGroups().find(x => x.k === k); if (!g) return;
+  const jobs = g.a.filter(p => p.picker);
+  if (!confirm(`Unassign ${asgName(g)} (${jobs.length} line(s))?`)) return;
+  const n = await bulk('w_pick_back', jobs.map(p => ({ p: p.id })));
+  if (n) toast(n + ' line(s) unassigned');
+}
+
+function screenAssign(m, pend) {
+  const pickers = D.users.filter(u => u.role !== 'pending'), groups = asgGroups(), cur = groups.find(g => g.k === asgOpen);
   const sum = (a, f) => a.reduce((n, p) => n + p[f], 0);
-  const tools = `<div class="btns" style="margin:0 0 10px"><button class="sm" onclick="selAll(true)">☑ Select all</button><button class="sm" onclick="selAll(false)">Clear</button>
-    <select onchange="ASG=this.value"><option value="">Choose picker</option>${D.users.filter(u => u.role !== 'pending').map(u => `<option value="${u.id}" ${u.id === ASG ? 'selected' : ''}>${esc(u.uid)}</option>`).join('')}</select>
-    <button class="sm primary" onclick="mergeAssign()">🧺 Merge & Assign (<span class="selN">${SEL.size}</span>)</button><button class="sm" onclick="printSel()">🖨 Pick list</button></div>`;
-  return panel(`Picking Record — live status (${list.length})`, tools + table(['Select', 'SO No', 'Picker', 'Lines', 'Qty', 'Picked', 'Remaining', 'Status'], list.map(([so, a]) => {
-    const q = sum(a, 'qty'), k = sum(a, 'picked');
-    const st = k >= q ? 'Picked — packing pending' : a.some(p => p.picked < p.qty && !p.picker) ? 'Assign pending' : k ? 'Picking in progress' : 'Picking pending';
-    return [`<input type="checkbox" class="sosel" data-so="${esc(so)}" ${SEL.has(so) ? 'checked' : ''} onchange="selSO(this)">`, esc(so),
-      [...new Set(a.filter(p => p.picker).map(p => uname(p.picker)))].join(', ') || '—', a.length, q, prog(k, q), q - k, badge(st)];
-  })));
+  const rows = groups.map(g => {
+    const q = sum(g.a, 'qty'), got = sum(g.a, 'picked'), who = [...new Set(g.a.filter(p => p.picker).map(p => uname(p.picker)))];
+    const free = g.a.filter(p => !p.picker).length;
+    return [`<b>${asgName(g)}</b>`, esc([...new Set(g.id ? D.so.filter(o => plOf(o.id) === g.id).map(o => o.so_no) : g.a.map(p => p.so_no))].join(', ')), g.a.length, q, got, q - got,
+      esc(who.join(', ')) || '—', badge(!g.a.length ? 'No stock' : free ? 'Assign pending' : got ? 'Picking in progress' : 'Picking pending'),
+      !g.a.length ? '—' : `<select onchange="asgList(this.dataset.k,this.value)" data-k="${esc(g.k)}"><option value="" disabled selected>Choose picker</option>${pickers.map(u => `<option value="${u.id}">${esc(u.uid)}</option>`).join('')}</select>`,
+      `<button class="sm" data-k="${esc(g.k)}" onclick="asgShow(this.dataset.k)">📄 Lines</button>${g.id ? ` <button class="sm" onclick="plPrint(${g.id})">🖨 Print</button>` : ''}${who.length && isBoss() ? ` <button class="sm warn" data-k="${esc(g.k)}" onclick="asgBack(this.dataset.k)">↩ Unassign</button>` : ''}`];
+  });
+  const lines = () => panel(`${asgName(cur)} — lines (${cur.a.length})`,
+    table(['SO/Item', 'Qty', 'Picked', 'Pending', 'Rack', 'Status', 'Assigned to', 'Unassign', 'Del'], cur.a.map(p => [key(p), p.qty, p.picked, p.qty - p.picked, rackInfo(p),
+      badge(state(p)) + (!p.approved && inPutaway(p) ? ' ' + badge('Putaway stock — approval needed') : ''), p.picker ? `<b>${uname(p.picker)}</b>` : '—',
+      p.picker && isBoss() ? `<button class="sm warn" onclick="pickBack(${p.id})">↩ Unassign</button>` : '—', delBtn('pick', p.id)])));
+  m.innerHTML = panel(`Assign picker — open pick lists (${groups.filter(g => g.id).length})${groups.some(g => !g.id) ? ` + ${groups.filter(g => !g.id).length} SO without pick list` : ''}`,
+    table(['Pick list', 'SO no', 'Lines', 'Qty', 'Picked', 'Pending', 'Assigned to', 'Status', 'Assign', 'Action'], rows))
+    + (cur ? lines() : '');
 }

@@ -36,6 +36,9 @@ function soView(id) {
   w.querySelector('button').onclick = () => w.remove();
 }
 
+let soTab = 'create';   // Sales Order screen: 'create' or 'list'
+function soScreen(k) { soTab = k; soOpen = null; show(tab); }
+
 let soOpen = null;   // pick list (or SO without list) whose lines are on screen
 function soGroup(k) { soOpen = k; show(tab); }
 
@@ -59,29 +62,38 @@ function soGroupRow(g) {
   const x = g.rows.map(soStock), pend = x.reduce((a, v) => a + v.pend, 0), can_ = x.reduce((a, v) => a + v.canPick, 0);
   const stock = !pend ? '<span class="badge b-green">Fully picked</span>'
     : `<span class="badge b-${can_ === pend ? 'green' : can_ ? 'amber' : 'red'}">${can_} of ${pend} available</span>`;
-  const open = g.id && can('Pick List') && !(window.umHidden && umHidden('Pick List:View'));
+  const free = g.rows.filter(o => !soLocked(o)).length;
+  const del = !free ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>'
+    : !canDo(tab + ':Delete') ? '' : `<button class="sm danger" title="Delete request (needs approval)" data-k="${esc(g.k)}" onclick="soDelGroup(this.dataset.k)">${ico('trash', 14)} Delete</button>`;
   return [`<b>${soName(g)}</b>`, esc(soNos(g)), g.rows.length, need, prog(got, need), stock,
     badge(!pend ? 'Picked' : got ? 'Partly picked — pending' : 'Pending'), g.rows[0].d,
-    `<button class="sm" data-k="${esc(g.k)}" onclick="soGroup(this.dataset.k)">📄 Lines</button>${open ? ` <button class="sm primary" onclick="plOpen(${g.id})">Open pick list</button>` : ''}`];
+    `<button class="sm" data-k="${esc(g.k)}" onclick="soGroup(this.dataset.k)">👁 View</button> ${del}`];
+}
+
+/* one reason, one delete request per line that is still free */
+async function soDelGroup(k) {
+  const g = soGroups().find(x => x.k === k); if (!g) return;
+  const free = g.rows.filter(o => !soLocked(o)), locked = g.rows.length - free.length;
+  const note = prompt(`Delete request for ${free.length} line(s) of SO ${soNos(g)}${locked ? ` (${locked} assigned / picked line(s) will stay)` : ''} — enter a reason (required):`);
+  if (note === null) return;
+  if (!note.trim()) return toast('Reason is required', 1);
+  const n = await bulk('w_del_req', free.map(o => ({ p: { tab: 'so', id: o.id, note } })));
+  if (n) toast(n + ' delete request(s) sent — deleted after admin approval');
 }
 
 function screenSalesOrder(m, pend) {
     const q = soQ.trim().toUpperCase(), all = soGroups(), cur = all.find(g => g.k === soOpen);
-    const groups = all.filter(g => !q || [soName(g), ...g.rows.flatMap(o => [o.so_no, o.item_no, o.d])].join(' ').toUpperCase().includes(q));
+    const openIds = new Set((window.plLists ? plLists() : []).map(L => L.id)), shown = all.filter(g => g.id ? openIds.has(g.id) : g.rows.some(o => soPicked(o) < o.need));   // completed lists are in Pick List history
+    const groups = shown.filter(g => !q || [soName(g), ...g.rows.flatMap(o => [o.so_no, o.item_no, o.d])].join(' ').toUpperCase().includes(q));
     const lines = () => panel(`${soName(cur)} — SO ${esc(soNos(cur))} (${cur.rows.length} lines) <button class="sm" onclick="soGroup(null)">← Back</button>`,
       table(['SO/Item', 'Virtual qty', 'Picked qty', 'Stock', 'Status', 'Date', 'View', 'Del'],
         cur.rows.map(o => [key(o), o.need, prog(soPicked(o), o.need), soStockCell(o), badge(soStatus(o)), o.d, `<button class="sm" onclick="soView(${o.id})">View</button>`, soLocked(o) ? '<span title="Already assigned / picked — cannot be deleted">🔒</span>' : delBtn('so', o.id)])));
-    m.innerHTML = panel('SO upload / entry', `
+    const tabs = `<div class="pltabs">${[['create', 'Create Sales Order'], ['list', `Pick list (${openIds.size})`]].map(([k, n]) => `<button class="${k === soTab ? 'primary' : ''}" onclick="soScreen('${k}')">${n}</button>`).join('')}</div>`;
+    if (soTab === 'create') return void (m.innerHTML = tabs + panel('Create Sales Order', `
       <div class="btns"><label class="btn">📂 Excel upload<input type="file" hidden accept=".xlsx,.xls,.csv" onchange="excel(this,'w_upload')"></label>
         <button onclick="save({Data:[['SO','Item','Virtual qty'],['SO001','ITEM-01','10']]},'so_format')">⬇ Format</button></div>
-      <div class="ib"><input id="so" placeholder="SO no">${cam('so')}<input id="it" placeholder="Item no"><input id="q" type="number" placeholder="Virtual qty"><button class="primary" onclick="soAdd()">💾 Save</button></div>`)
-      + (cur ? lines() : panel(`Orders by pick list (${groups.length})`, `
+      <div id="sopunch"></div>`));
+    m.innerHTML = tabs + (cur ? lines() : panel(`Open pick lists (${openIds.size})${shown.some(g => !g.id) ? ` + ${shown.filter(g => !g.id).length} SO without pick list` : ''}`, `
         <input id="sosq" class="search" placeholder="🔍 Search pick list / SO / item" value="${esc(soQ)}" oninput="setQ(this,'so')">
         ${table(['Pick list', 'SO no', 'Lines', 'Qty', 'Picked', 'Stock', 'Status', 'Date', 'Action'], groups.map(soGroupRow))}`));
   }
-
-async function soAdd() {
-  if (!$('so').value.trim() || !$('it').value.trim()) return toast('Enter SO no and Item no', 1);
-  const c = await act('w_upload_c', { p: [{ so: $('so').value.trim(), item: $('it').value.trim(), qty: +$('q').value || 0 }] });
-  if (c !== null) c > 0 ? toast(c + ' SO line saved') : toast('Not saved — check the qty or a duplicate entry', 1);
-}
