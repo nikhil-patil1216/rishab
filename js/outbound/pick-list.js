@@ -14,7 +14,7 @@ TITLE[T] = T; ICON[T] = '📝'; SVGP[T] = SVGP['Sales Order'];
 
 const plNo = id => 'PL-' + String(id).padStart(2, '0');
 const same = (a, b) => String(a).trim().toUpperCase() === String(b).trim().toUpperCase();
-const tasks = id => D.picks.filter(p => p.so_id === id);
+const tasks = id => picksFor(id);
 const picked = o => tasks(o.id).reduce((a, p) => a + p.picked, 0);
 const open = o => tasks(o.id).find(p => p.picked < p.qty);
 const listed = id => lineMap.has(id);
@@ -145,13 +145,18 @@ window.plMake = async () => { await makeLists([...sel], 0); show(tab); };
 window.plMakeAll = async () => { await fetchAll(true); if (!err) await makeLists(D.so.filter(o => !listed(o.id) && picked(o) < o.need).map(o => o.id), 0); show(tab); };
 
 const info = o => {
-  const p = open(o), st = D.stock.filter(s => s.so_no === o.so_no && s.item_no === o.item_no && s.bal > 0);
+  const p = open(o), st = stockOf(o).filter(s => s.bal > 0);
   return { p, avail: p ? pickStock(p).found : 0, mat: (extra[o.id] || {}).mat || (st.find(s => s.mat) || {}).mat || '',
     descr: (extra[o.id] || {}).descr || '', locs: [...new Set(st.map(s => s.rack || 'Putaway'))].join(', ') };
 };
 const HEAD = ['SO', 'Item', 'Material no', 'Description', 'Order qty', 'Picked', 'Available', 'Location', 'Remark', '✔'];
-const soMap = () => new Map(D.so.map(o => [o.id, o]));
-const listOrders = (id, so = soMap()) => lines.filter(l => l.list_id === id).map(l => ({ l, o: so.get(l.so_id) })).filter(x => x.o);
+const soMap = () => {
+  if (IX && IX.has('soMap')) return IX.get('soMap');
+  const m = new Map(D.so.map(o => [o.id, o])); if (IX) IX.set('soMap', m);
+  return m;
+};
+const linesOf = id => IX ? ixGet('lines', lines, l => l.list_id).get(id) || [] : lines.filter(l => l.list_id === id);
+const listOrders = (id, so = soMap()) => linesOf(id).map(l => ({ l, o: so.get(l.so_id) })).filter(x => x.o);
 /* same open (not completed) pick lists for Sales Order, Assign, Pick List and the sidebar number */
 window.plLists = () => {
   const so = soMap(), by = new Map();
@@ -198,14 +203,33 @@ window.plPick = async id => {
   const jobs = listOrders(id).filter(x => sel.has(x.o.id)).map(x => info(x.o)).filter(x => x.p && x.avail > 0);
   if (!jobs.length) return toast('Tick lines that have available stock', 1);
   if (!confirm(`Manual pick ${jobs.length} line(s)? Stock will be deducted.`)) return;
+  if (busy) return;
+  if (!navigator.onLine) return toast('No internet — check your connection and try again', 1);
+  busy = true;
+  const used = {}, expect = new Map();   // qty taken per rack / per SO + Item
+  const before = new Map(jobs.map(({ p }) => [soKey(p), balOf(p)]));
   let n = 0;
-  for (const { p, avail } of jobs) {
-    const q = Math.min(p.qty - p.picked, avail);
-    if ((!p.approved || p.picker !== D.me.id) && await act('w_assign', { p: p.id, p_user: D.me.id }) === null) break;
-    if (!await pickFrom(p, q, '')) break;
-    n++; sel.delete(p.so_id);
-    if (q < p.qty - p.picked) await act('w_pick_back', { p: p.id });   // balance goes back to pending, not to Picking
-  }
+  try {
+    for (const { p, avail } of jobs) {
+      const q = Math.min(p.qty - p.picked, avail);
+      if ((!p.approved || p.picker !== D.me.id) && !ok(await db.rpc('w_assign', { p: p.id, p_user: D.me.id }))) break;
+      let left = q, failed = false;
+      for (const l of pickLocs(p)) {
+        const u = soKey(p) + '|' + l.rack, take = Math.min(left, l.bal - (used[u] || 0));
+        if (take <= 0) continue;
+        if (!ok(await db.rpc('w_pick', { p: p.id, p_rack: l.rack, p_qty: take }))) { failed = true; break; }
+        used[u] = (used[u] || 0) + take; left -= take;
+        if (!left) break;
+      }
+      if (left < q) expect.set(soKey(p), { p, q: ((expect.get(soKey(p)) || {}).q || 0) + q - left });
+      if (failed) break;
+      if (left === q) { toast('No stock location found for this line', 1); break; }
+      n++; sel.delete(p.so_id);
+      if (q - left < p.qty - p.picked && !ok(await db.rpc('w_pick_back', { p: p.id }))) break;   // balance goes back to pending, not to Picking
+    }
+    await load();
+    for (const [k, { p, q }] of expect) if (before.get(k) - balOf(p) !== q) toast(`Stock check: SO ${p.so_no} / ${p.item_no} picked ${q}, balance reduced by ${before.get(k) - balOf(p)}. Check the Stock screen.`, 1);
+  } finally { busy = false; }
   toast(n + ' line(s) picked'); show(tab);
 };
 const need = a => a.reduce((n, x) => n + +x.o.need, 0), got = a => a.reduce((n, x) => n + picked(x.o), 0);

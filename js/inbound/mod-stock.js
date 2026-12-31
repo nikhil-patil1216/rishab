@@ -16,7 +16,7 @@ async function stockEdit(id) {
 }
 
 function fifoTip(p) {
-  const r = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id)[0];
+  const r = stockOf(p).filter(s => s.bal > 0 && s.rack).sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id)[0];
   return r ? `<br><small title="Oldest stock — pick this first">⏱ FIFO: <b>${esc(r.rack)}</b> (${esc(r.d || '')})</small>` : '';
 }
 

@@ -68,11 +68,11 @@ function show(t) {
       // stock status: where is this stock right now?
       const stStatus = s => {
         if (!s.rack) return badge('In Putaway');
-        const ps = s.so_no ? D.picks.filter(p => p.so_no === s.so_no && p.item_no === s.item_no) : [];
+        const ps = s.so_no ? picksOf(s) : [];
         if (ps.some(p => p.picked < p.qty)) return badge(ps.some(p => p.picked < p.qty && p.picker) ? 'In Picking' : 'Picking — assign pending');
         if (ps.some(p => p.packed < p.picked)) return badge('Picked — packing pending');
         if (ps.length) return badge('Packed');
-        if (s.so_no && D.so.some(o => o.so_no === s.so_no && o.item_no === s.item_no)) return badge('SO punched — order pending');
+        if (s.so_no && (IX ? ixGet('soKey', D.so, soKey).has(soKey(s)) : D.so.some(o => o.so_no === s.so_no && o.item_no === s.item_no))) return badge('SO punched — order pending');
         return badge('In stock');
       };
       const rows = live.filter(s => match(s, stockQ));
@@ -80,8 +80,9 @@ function show(t) {
         <div class="btns" style="margin:0 0 8px"><button class="primary" onclick="stockExcel()">⬇ Download stock (Excel)</button></div>
         <input id="ssq" class="search" placeholder="🔍 Search — SO / item / material / stock no / rack / date" value="${esc(stockQ)}" oninput="setQ(this,'stock')">
         ${table(['Item', 'Received', 'Balance', 'Dispatch qty', 'Status', 'Rack', 'Date', 'Edit', 'Del'],
-          rows.map(s => [key(s), s.qty, s.bal, dq.get(s.id) || 0, stStatus(s), s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
-            canDo('Stock:Edit') ? `<button class="sm" title="Edit stock" onclick="stockEdit(${s.id})">${ico('edit', 14)}</button>` : '', delBtn('stock', s.id)]))}`);
+          rows.slice(0, stockAll ? rows.length : 500).map(s => [key(s), s.qty, s.bal, dq.get(s.id) || 0, stStatus(s), s.rack ? esc(s.rack) : badge('Putaway pending'), s.d,
+            canDo('Stock:Edit') ? `<button class="sm" title="Edit stock" onclick="stockEdit(${s.id})">${ico('edit', 14)}</button>` : '', delBtn('stock', s.id)]))}
+        ${!stockAll && rows.length > 500 ? `<p class="hint">Showing first 500 of ${rows.length} rows. Use the search box above to find any row. <button class="sm" onclick="stockAll = true; show(tab)">Show all</button></p>` : ''}`);
     }
     m.innerHTML = (stock && !canDo('Stock:Add') ? '' : panel(stock ? 'Add stock (with rack)' : 'Goods receipt (date is automatic)', `
       <div class="modes">

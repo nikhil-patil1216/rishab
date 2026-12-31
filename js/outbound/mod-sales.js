@@ -1,13 +1,13 @@
 /* NIRAX EWMS — sales module */
 function soStatus(o) {
-  const ps = D.picks.filter(p => p.so_id === o.id), got = ps.reduce((a, p) => a + p.qty, 0);
+  const ps = picksFor(o.id), got = ps.reduce((a, p) => a + p.qty, 0);
   const s = [...new Set(ps.map(state))].join(', ');
   return !got ? 'No stock' : got < o.need ? `${s} (${o.need - got} short)` : s;
 }
 
 function soStock(o) {
-  const picked = D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0);
-  const rows = D.stock.filter(s => s.so_no === o.so_no && s.item_no === o.item_no && s.bal > 0);
+  const picked = picksFor(o.id).reduce((a, p) => a + p.picked, 0);
+  const rows = stockOf(o).filter(s => s.bal > 0);
   const racked = rows.filter(s => s.rack).reduce((a, s) => a + s.bal, 0), bal = rows.reduce((a, s) => a + s.bal, 0);
   const pend = Math.max(0, o.need - picked), canPick = Math.min(pend, bal);
   return { picked, rows, racked, inPut: bal - racked, bal, pend, canPick, short: pend - canPick };
@@ -46,7 +46,7 @@ function soScreen(k) {
 let soOpen = null;   // pick list (or SO without list) whose lines are on screen
 function soGroup(k) { soOpen = k; show(tab); }
 
-const soPicked = o => D.picks.filter(p => p.so_id === o.id).reduce((a, p) => a + p.picked, 0);
+const soPicked = o => picksFor(o.id).reduce((a, p) => a + p.picked, 0);
 
 function soGroups() {
   const g = new Map();

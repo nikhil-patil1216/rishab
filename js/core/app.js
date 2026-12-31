@@ -15,7 +15,27 @@
 const LIBS = { xlsx: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', qr: 'https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js' };
 const _lp = {};
 const lib = k => _lp[k] || (_lp[k] = new Promise((ok, no) => { const e = document.createElement('script'); e.src = LIBS[k]; e.onload = ok; e.onerror = () => { delete _lp[k]; no(new Error('Library failed to load — check your internet')); }; document.head.appendChild(e); }));
-const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+/* a request that gets no answer is stopped, so buttons never stay stuck */
+const netFetch = (url, opt = {}) => {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), String(url).includes('/functions/') ? 120000 : 45000);
+  if (opt.signal) opt.signal.addEventListener('abort', () => c.abort());
+  return fetch(url, { ...opt, signal: c.signal }).finally(() => clearTimeout(t));
+};
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { global: { fetch: netFetch } });
+
+/* lookup tables, alive only while one screen is being drawn (without them every row searched the whole stock list) */
+let IX = null;
+const indexed = fn => { if (IX) return fn(); IX = new Map(); try { return fn(); } finally { IX = null; } };
+const ixGet = (name, arr, keyOf) => {
+  let m = IX.get(name);
+  if (!m) { m = new Map(); for (const x of arr) { const k = keyOf(x), a = m.get(k); a ? a.push(x) : m.set(k, [x]); } IX.set(name, m); }
+  return m;
+};
+const soKey = x => x.so_no + '\u0001' + x.item_no;
+const stockOf = x => IX ? ixGet('stock', D.stock, soKey).get(soKey(x)) || [] : D.stock.filter(s => s.so_no === x.so_no && s.item_no === x.item_no);
+const picksOf = x => IX ? ixGet('pickKey', D.picks, soKey).get(soKey(x)) || [] : D.picks.filter(p => p.so_no === x.so_no && p.item_no === x.item_no);
+const picksFor = id => IX ? ixGet('pickSo', D.picks, p => p.so_id).get(id) || [] : D.picks.filter(p => p.so_id === id);
+const soById = id => IX ? (ixGet('so', D.so, o => o.id).get(id) || [])[0] : D.so.find(o => o.id === id);
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const mail = u => u.trim().toLowerCase() + '@fgwms.app';
@@ -23,7 +43,7 @@ const mail = u => u.trim().toLowerCase() + '@fgwms.app';
 let PT = null, soft = false;
 let PR = { hold: [], out: [], err: '' }, prCh;
 let D, tab = 'Home', scanner, liveCh, liveTO, myTag, claimed = false;
-let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', pwQ = '';
+let ibMode = 'so', stMode = 'so', stockQ = '', soQ = '', pwQ = '', stockAll = false;
 
 const ICON = { Home:'🏠', Inbound:'🚚', Putaway:'📥', Stock:'🗃️', 'Sales Order':'🧾', Assign:'📋', Picking:'🛒', Packing:'📦', Production:'🏭', Approvals:'✅', 'Recycle Bin':'♻️', Reports:'📊', Users:'👥' };
 /* SAP-style line icons (inline SVG) */
@@ -86,13 +106,13 @@ const cam = id => `<button class="sm" title="Scan" onclick="scan('${id}')">${ico
 const key = x => esc(x.mat ? `${x.mat} • ${x.stkno || ''}` : `${x.so_no || ''}/${x.item_no || ''}`);
 // real rack for picking: from the stock table (where putaway was done)
 const rackInfo = p => {   // rack names only (no qty)
-  const st = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0);
+  const st = stockOf(p).filter(s => s.bal > 0);
   if (!st.length) return p.rack ? esc(p.rack) : badge('Stock not found');
   const put = st.filter(s => s.rack);
   if (!put.length) return badge('Putaway pending');
   return [...new Set(put.map(s => s.rack))].map(r => `<b>${esc(r)}</b>`).join(', ') + (st.length > put.length ? ' ' + badge('Putaway pending') : '');
 };
-const inPutaway = p => D.stock.some(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0 && !s.rack);
+const inPutaway = p => stockOf(p).some(s => s.bal > 0 && !s.rack);
 // putaway-area stock can be picked only after an approved 'putpick' request for that pick task
 const putDel = (p, st) => D.dels.some(d => d.kind === 'putpick' && d.status === st && (d.row_id != null ? +d.row_id === p.id : String(d.info).startsWith('Putaway pick: ' + p.so_no + '/' + p.item_no + ' (')));
 const putNote = (p, q) => putDel(p, 'pending')

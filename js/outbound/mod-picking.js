@@ -1,11 +1,11 @@
 /* NIRAX EWMS — picking module */
 function pickStock(p) {
-  const so = D.so.find(o => o.id === p.so_id);
-  const rows = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0);
+  const so = soById(p.so_id);
+  const rows = stockOf(p).filter(s => s.bal > 0);
   const racked = rows.filter(s => s.rack).reduce((a, s) => a + s.bal, 0), inPut = rows.filter(s => !s.rack).reduce((a, s) => a + s.bal, 0);
   const okPut = putDel(p, 'done'), found = racked + (okPut ? inPut : 0);   // putaway stock counts only after the putaway-pick approval
   const lock = [];
-  D.picks.filter(x => x.id !== p.id && x.so_no === p.so_no && x.item_no === p.item_no && x.picked < x.qty)
+  picksOf(p).filter(x => x.id !== p.id && x.picked < x.qty)
     .forEach(x => lock.push(`Pick task (${x.picker ? uname(x.picker) : 'unassigned'}): ${x.qty - x.picked}`));
   return { soQty: so ? so.need : p.qty, found, racked, inPut, putLocked: okPut ? 0 : inPut, lock: lock.length ? lock.join('<br>') : '—' };
 }
@@ -91,7 +91,7 @@ function pmToggle(id, head) { head.parentElement.classList.toggle('open') ? PMO.
 function openMine() { PM = pickGroups().map(([so]) => so); renderPM(); }
 
 function pickLocs(p) {
-  const rows = D.stock.filter(s => s.so_no === p.so_no && s.item_no === p.item_no && s.bal > 0)
+  const rows = stockOf(p).filter(s => s.bal > 0)
     .sort((a, b) => String(a.d).localeCompare(String(b.d)) || a.id - b.id);
   const okPut = putDel(p, 'done'), m = new Map();
   rows.forEach(s => { const k = rkN(s.rack); if (!k && !okPut) return;
@@ -221,7 +221,10 @@ async function pickAll() {
   }
   if (!jobs.length) return toast('Nothing to submit — open an SO row, scan the rack and enter the qty', 1);
   if (!confirm(`Submit picking for ${jobs.length} location line(s)? It will be deducted from stock.`)) return;
-  let n = 0; for (const j of jobs) { if (await act('w_pick', { p: j.id, p_rack: j.rk, p_qty: j.q }) === null) break; n++; }
+  const args = jobs.map(j => ({ p: j.id, p_rack: j.rk, p_qty: j.q }));
+  let n = 0;
+  if (navigator.onLine) n = await bulk('w_pick', args);   // all lines first, then ONE reload
+  else for (const a of args) { if (await act('w_pick', a) === null) break; n++; }   // offline queue
   if (n) toast(n + ' line(s) picked');
 }
 
